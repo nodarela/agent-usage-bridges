@@ -1,25 +1,104 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" width="960" height="300" font-family="Segoe UI, Helvetica, Arial, sans-serif">
-<title>Illustration of two quota cards with synthetic data</title>
-<defs><pattern id="hatch" width="7" height="7" patternTransform="rotate(45)" patternUnits="userSpaceOnUse"><rect width="2" height="7" fill="#E8B04B" opacity="0.25"/></pattern></defs>
-<rect width="960" height="300" rx="14" fill="#0B0A09"/>
-<circle cx="34" cy="34" r="4" fill="#E8B04B"/><text x="48" y="39" fill="#F4ECDD" font-size="15" font-weight="600">Mistral Vibe</text>
-<text x="936" y="39" fill="#F4ECDD" opacity="0.55" font-size="13" text-anchor="end">Updated just now</text>
-<g transform="translate(24 56)">
-<rect width="912" height="100" rx="9" fill="none" stroke="#F4ECDD" stroke-opacity="0.14"/>
-<text x="14" y="25" fill="#F4ECDD" font-size="14" font-weight="600">Vibe Code</text>
-<text x="14" y="62" fill="#F4ECDD" font-size="30" font-weight="600">58%</text><text x="82" y="62" fill="#F4ECDD" opacity="0.6" font-size="14">left</text>
-<rect x="200" y="32" width="698" height="32" rx="6" fill="url(#hatch)"/><rect x="200" y="32" width="405" height="32" rx="6" fill="#E8B04B" opacity="0.45"/>
-<text x="888" y="53" fill="#F4ECDD" font-size="12" text-anchor="end">resets in 12d</text>
-<text x="14" y="88" fill="#F4ECDD" opacity="0.6" font-size="12">Monthly budget · €85.00 of €200.00 · €115.00 left (derived from %) · PAYG off</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1014" width="1024" height="1014" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Illustration of quota cards for Codex, Claude, Mistral Vibe and Muse Code with synthetic data</title>
+<defs><pattern id="hatch0" width="7" height="7" patternUnits="userSpaceOnUse"><path d="M-1 8 L8 -1" stroke="#f5f5f5" stroke-width="1"/></pattern><pattern id="hatch1" width="7" height="7" patternUnits="userSpaceOnUse"><path d="M-1 8 L8 -1" stroke="#d97757" stroke-width="1"/></pattern><pattern id="hatch2" width="7" height="7" patternUnits="userSpaceOnUse"><path d="M-1 8 L8 -1" stroke="#fa520f" stroke-width="1"/></pattern><pattern id="hatch3" width="7" height="7" patternUnits="userSpaceOnUse"><path d="M-1 8 L8 -1" stroke="#0866ff" stroke-width="1"/></pattern></defs>
+<rect width="1024" height="1014" rx="14" fill="#0a0a0a"/>
+<circle cx="28" cy="32" r="4" fill="#f5f5f5"/>
+<text x="42" y="37" fill="#f5f5f5" font-size="14" font-weight="600">Codex</text>
+<g transform="translate(24 52)">
+<rect x="0.5" y="0.5" width="975" height="85" rx="8" fill="none" stroke="#1f1f1f"/>
+<text x="12" y="29" fill="#f5f5f5" font-size="14" font-weight="500">Session</text>
+<text x="12" y="66" fill="#f5f5f5" font-size="30" font-weight="600">88%<tspan dx="8" font-size="14" font-weight="400" fill="#a3a3a3">left</tspan></text>
+<rect x="220" y="27" width="744" height="32" rx="6" fill="#171717"/>
+<rect x="220" y="27" width="654.7" height="32" rx="6" fill="#f5f5f5" fill-opacity="0.35"/>
+<rect x="874.7" y="27" width="89.3" height="32" fill="url(#hatch0)" opacity="0.2"/>
+<rect x="830.1" y="29" width="2" height="28" fill="#ffffff"/>
+<rect x="888" y="34" width="68" height="18" rx="4" fill="#0a0a0a" fill-opacity="0.85"/>
+<text x="922.0" y="47" fill="#f5f5f5" font-size="11" text-anchor="middle">↻ 4h 10m</text>
 </g>
-<g transform="translate(24 168)">
-<rect width="912" height="100" rx="9" fill="none" stroke="#F4ECDD" stroke-opacity="0.14"/>
-<text x="14" y="25" fill="#F4ECDD" font-size="14" font-weight="600">API / Studio</text>
-<text x="14" y="62" fill="#F4ECDD" font-size="30" font-weight="600">90%</text><text x="82" y="62" fill="#F4ECDD" opacity="0.6" font-size="14">left</text>
-<rect x="200" y="32" width="698" height="32" rx="6" fill="url(#hatch)"/><rect x="200" y="32" width="628" height="32" rx="6" fill="#C47A3D" opacity="0.55"/>
-<text x="888" y="53" fill="#F4ECDD" font-size="12" text-anchor="end">resets in 12d</text>
-<text x="14" y="88" fill="#F4ECDD" opacity="0.6" font-size="12">Monthly budget · €4.00 of €40.00 · €36.00 left (derived from %)</text>
+<g transform="translate(24 146)">
+<rect x="0.5" y="0.5" width="975" height="85" rx="8" fill="none" stroke="#1f1f1f"/>
+<text x="12" y="29" fill="#f5f5f5" font-size="14" font-weight="500">Weekly</text>
+<text x="12" y="66" fill="#f5f5f5" font-size="30" font-weight="600">54%<tspan dx="8" font-size="14" font-weight="400" fill="#a3a3a3">left</tspan></text>
+<rect x="220" y="27" width="744" height="32" rx="6" fill="#171717"/>
+<rect x="220" y="27" width="401.8" height="32" rx="6" fill="#f5f5f5" fill-opacity="0.35"/>
+<rect x="621.8" y="27" width="342.2" height="32" fill="url(#hatch0)" opacity="0.2"/>
+<rect x="755.7" y="29" width="2" height="28" fill="#ffffff"/>
+<rect x="895" y="34" width="61" height="18" rx="4" fill="#0a0a0a" fill-opacity="0.85"/>
+<text x="925.5" y="47" fill="#f5f5f5" font-size="11" text-anchor="middle">↻ 5d 2h</text>
 </g>
-<text x="936" y="291" fill="#F4ECDD" opacity="0.45" font-size="11" text-anchor="end">Illustration with synthetic data, not a screenshot</text>
+<circle cx="28" cy="260" r="4" fill="#d97757"/>
+<text x="42" y="265" fill="#f5f5f5" font-size="14" font-weight="600">Claude</text>
+<g transform="translate(24 280)">
+<rect x="0.5" y="0.5" width="975" height="85" rx="8" fill="none" stroke="#1f1f1f"/>
+<text x="12" y="29" fill="#f5f5f5" font-size="14" font-weight="500">Session</text>
+<text x="12" y="66" fill="#f5f5f5" font-size="30" font-weight="600">72%<tspan dx="8" font-size="14" font-weight="400" fill="#a3a3a3">left</tspan></text>
+<rect x="220" y="27" width="744" height="32" rx="6" fill="#171717"/>
+<rect x="220" y="27" width="535.7" height="32" rx="6" fill="#d97757" fill-opacity="0.35"/>
+<rect x="755.7" y="27" width="208.3" height="32" fill="url(#hatch1)" opacity="0.2"/>
+<rect x="711.0" y="29" width="2" height="28" fill="#ffffff"/>
+<rect x="888" y="34" width="68" height="18" rx="4" fill="#0a0a0a" fill-opacity="0.85"/>
+<text x="922.0" y="47" fill="#f5f5f5" font-size="11" text-anchor="middle">↻ 3h 20m</text>
+</g>
+<g transform="translate(24 374)">
+<rect x="0.5" y="0.5" width="975" height="85" rx="8" fill="none" stroke="#1f1f1f"/>
+<text x="12" y="29" fill="#f5f5f5" font-size="14" font-weight="500">Weekly</text>
+<text x="12" y="66" fill="#f5f5f5" font-size="30" font-weight="600">41%<tspan dx="8" font-size="14" font-weight="400" fill="#a3a3a3">left</tspan></text>
+<rect x="220" y="27" width="744" height="32" rx="6" fill="#171717"/>
+<rect x="220" y="27" width="305.0" height="32" rx="6" fill="#d97757" fill-opacity="0.35"/>
+<rect x="525.0" y="27" width="439.0" height="32" fill="url(#hatch1)" opacity="0.2"/>
+<rect x="569.7" y="29" width="2" height="28" fill="#ffffff"/>
+<rect x="895" y="34" width="61" height="18" rx="4" fill="#0a0a0a" fill-opacity="0.85"/>
+<text x="925.5" y="47" fill="#f5f5f5" font-size="11" text-anchor="middle">↻ 3d 6h</text>
+</g>
+<circle cx="28" cy="488" r="4" fill="#fa520f"/>
+<text x="42" y="493" fill="#f5f5f5" font-size="14" font-weight="600">Mistral Vibe</text>
+<text x="1000" y="493" fill="#a3a3a3" font-size="12" text-anchor="end">Updated 09:00 AM</text>
+<g transform="translate(24 508)">
+<rect x="0.5" y="0.5" width="975" height="113" rx="8" fill="none" stroke="#1f1f1f"/>
+<text x="12" y="29" fill="#f5f5f5" font-size="14" font-weight="500">Vibe Code</text>
+<text x="12" y="66" fill="#f5f5f5" font-size="30" font-weight="600">58%<tspan dx="8" font-size="14" font-weight="400" fill="#a3a3a3">left</tspan></text>
+<rect x="220" y="27" width="744" height="32" rx="6" fill="#171717"/>
+<rect x="220" y="27" width="431.5" height="32" rx="6" fill="#fa520f" fill-opacity="0.35"/>
+<rect x="651.5" y="27" width="312.5" height="32" fill="url(#hatch2)" opacity="0.2"/>
+<rect x="853" y="34" width="103" height="18" rx="4" fill="#0a0a0a" fill-opacity="0.85"/>
+<text x="904.5" y="47" fill="#f5f5f5" font-size="11" text-anchor="middle">resets in 12d</text>
+<text x="12" y="100" fill="#a3a3a3" font-size="12">Monthly budget · €85.00 of €200.00 · €115.00 left · derived from % · PAYG off</text>
+</g>
+<g transform="translate(24 630)">
+<rect x="0.5" y="0.5" width="975" height="113" rx="8" fill="none" stroke="#1f1f1f"/>
+<text x="12" y="29" fill="#f5f5f5" font-size="14" font-weight="500">API / Studio</text>
+<text x="12" y="66" fill="#f5f5f5" font-size="30" font-weight="600">90%<tspan dx="8" font-size="14" font-weight="400" fill="#a3a3a3">left</tspan></text>
+<rect x="220" y="27" width="744" height="32" rx="6" fill="#171717"/>
+<rect x="220" y="27" width="669.6" height="32" rx="6" fill="#fa520f" fill-opacity="0.35"/>
+<rect x="889.6" y="27" width="74.4" height="32" fill="url(#hatch2)" opacity="0.2"/>
+<rect x="853" y="34" width="103" height="18" rx="4" fill="#0a0a0a" fill-opacity="0.85"/>
+<text x="904.5" y="47" fill="#f5f5f5" font-size="11" text-anchor="middle">resets in 12d</text>
+<text x="12" y="100" fill="#a3a3a3" font-size="12">Monthly budget · €4.00 of €40.00 · €36.00 left · derived from %</text>
+</g>
+<circle cx="28" cy="772" r="4" fill="#0866ff"/>
+<text x="42" y="777" fill="#f5f5f5" font-size="14" font-weight="600">Muse Code</text>
+<g transform="translate(24 792)">
+<rect x="0.5" y="0.5" width="975" height="85" rx="8" fill="none" stroke="#1f1f1f"/>
+<text x="12" y="29" fill="#f5f5f5" font-size="14" font-weight="500">Session</text>
+<text x="12" y="66" fill="#f5f5f5" font-size="30" font-weight="600">79%<tspan dx="8" font-size="14" font-weight="400" fill="#a3a3a3">left</tspan></text>
+<rect x="220" y="27" width="744" height="32" rx="6" fill="#171717"/>
+<rect x="220" y="27" width="587.8" height="32" rx="6" fill="#0866ff" fill-opacity="0.35"/>
+<rect x="807.8" y="27" width="156.2" height="32" fill="url(#hatch3)" opacity="0.2"/>
+<rect x="815.2" y="29" width="2" height="28" fill="#ffffff"/>
+<rect x="895" y="34" width="61" height="18" rx="4" fill="#0a0a0a" fill-opacity="0.85"/>
+<text x="925.5" y="47" fill="#f5f5f5" font-size="11" text-anchor="middle">↻ 4h 0m</text>
+</g>
+<g transform="translate(24 886)">
+<rect x="0.5" y="0.5" width="975" height="85" rx="8" fill="none" stroke="#1f1f1f"/>
+<text x="12" y="29" fill="#f5f5f5" font-size="14" font-weight="500">Weekly</text>
+<text x="12" y="66" fill="#f5f5f5" font-size="30" font-weight="600">60%<tspan dx="8" font-size="14" font-weight="400" fill="#a3a3a3">left</tspan></text>
+<rect x="220" y="27" width="744" height="32" rx="6" fill="#171717"/>
+<rect x="220" y="27" width="446.4" height="32" rx="6" fill="#0866ff" fill-opacity="0.35"/>
+<rect x="666.4" y="27" width="297.6" height="32" fill="url(#hatch3)" opacity="0.2"/>
+<rect x="830.1" y="29" width="2" height="28" fill="#ffffff"/>
+<rect x="888" y="34" width="68" height="18" rx="4" fill="#0a0a0a" fill-opacity="0.85"/>
+<text x="922.0" y="47" fill="#f5f5f5" font-size="11" text-anchor="middle">↻ 5d 18h</text>
+</g>
+<text x="1000" y="1000" fill="#a3a3a3" font-size="11" text-anchor="end">Illustration of the patched Limits view with synthetic data; provider logos omitted</text>
 </svg>

@@ -10,8 +10,11 @@
 > T3 Tools Inc., Mistral AI or Meta. Product names are used only to say what each piece works with.
 
 <p align="center">
-  <img src="assets/quota-cards-illustration.svg" alt="Two quota cards with synthetic data" width="820">
+  <img src="assets/quota-cards-illustration.svg" alt="Quota cards for Codex, Claude, Mistral Vibe and Muse Code with synthetic data" width="820">
 </p>
+
+<p align="center"><sub>The patched Limits view, illustrated with synthetic data. Each provider keeps the
+app's own colour; Mistral money details need <code>--format structured</code> and patch 0001.</sub></p>
 
 ## What is here
 

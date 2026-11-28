@@ -1,0 +1,204 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nodarela <330810062+nodarela@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 01:20:12 -0500
+Subject: [PATCH 3/3] feat(provider-muse): show Muse limits between sessions
+
+Muse limits only arrived through `usage/changed` while a session was running,
+so Limits stayed empty after a restart until the next turn. Each status refresh
+now also reads `muse usage --json` ("Show your subscription allowance (no model
+turn)"), which carries the same SubscriptionUsage payload.
+
+No allowance (`server_sent_no_usage`), another schema version, a failure or a
+timeout is "no data", never zeros; the newest observation wins.
+
+Verified with synthetic allowances only: the test account had not received an
+allowance from the server when this was written.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../provider-muse/src/server/cliUsage.test.ts | 55 ++++++++++++++++
+ packages/provider-muse/src/server/cliUsage.ts | 64 +++++++++++++++++++
+ packages/provider-muse/src/server/driver.ts   | 20 +++++-
+ 3 files changed, 138 insertions(+), 1 deletion(-)
+ create mode 100644 packages/provider-muse/src/server/cliUsage.test.ts
+ create mode 100644 packages/provider-muse/src/server/cliUsage.ts
+
+diff --git a/packages/provider-muse/src/server/cliUsage.test.ts b/packages/provider-muse/src/server/cliUsage.test.ts
+new file mode 100644
+index 00000000..da37413a
+--- /dev/null
++++ b/packages/provider-muse/src/server/cliUsage.test.ts
+@@ -0,0 +1,55 @@
++import { describe, expect, it } from "@effect/vitest";
++
++import { parseMuseCliUsage } from "./cliUsage.ts";
++import { museUsageToLimits } from "./usageLimits.ts";
++
++// Synthetic numbers; the shape is `muse usage --json` schema 1 from Muse Code 1.4.25.
++const allowance = {
++  observedAtMs: 1791447762610,
++  tier: "tier-1",
++  window: { usedPercent: 21, windowDurationMins: 300, resetsAtMs: 1791465557000 },
++  weekly: { usedPercent: 40, resetsAtMs: 1791763200000 },
++};
++
++describe("muse usage --json", () => {
++  it("reads the allowance as the same windows usage/changed produces", () => {
++    const usage = parseMuseCliUsage(JSON.stringify({ schemaVersion: 1, allowance }));
++    expect(usage).toEqual(allowance);
++    const limits = museUsageToLimits(usage!);
++    expect(limits.windows.map((window) => [window.id, window.usedPercent])).toEqual([
++      ["session", 21],
++      ["weekly", 40],
++    ]);
++  });
++
++  it("treats no allowance as no data, never as zero use", () => {
++    expect(
++      parseMuseCliUsage(
++        JSON.stringify({
++          schemaVersion: 1,
++          allowance: null,
++          reason: "server_sent_no_usage",
++          hint: "the server sent no usage data for this subscription",
++        }),
++      ),
++    ).toBeNull();
++  });
++
++  it("rejects other schema versions, partial allowances and plain text", () => {
++    expect(parseMuseCliUsage(JSON.stringify({ schemaVersion: 2, allowance }))).toBeNull();
++    expect(
++      parseMuseCliUsage(
++        JSON.stringify({ schemaVersion: 1, allowance: { ...allowance, weekly: undefined } }),
++      ),
++    ).toBeNull();
++    expect(
++      parseMuseCliUsage(
++        JSON.stringify({
++          schemaVersion: 1,
++          allowance: { ...allowance, window: { ...allowance.window, usedPercent: -1 } },
++        }),
++      ),
++    ).toBeNull();
++    expect(parseMuseCliUsage("No usage data (server_sent_no_usage)")).toBeNull();
++  });
++});
+diff --git a/packages/provider-muse/src/server/cliUsage.ts b/packages/provider-muse/src/server/cliUsage.ts
+new file mode 100644
+index 00000000..36bc02d7
+--- /dev/null
++++ b/packages/provider-muse/src/server/cliUsage.ts
+@@ -0,0 +1,64 @@
++import { resolveSpawnCommand } from "@t3tools/shared/shell";
++import {
++  providerProbeEnvironment,
++  spawnAndCollect,
++} from "@t3tools/provider-core/server/snapshotProbe";
++import * as Effect from "effect/Effect";
++import * as Option from "effect/Option";
++import * as Schema from "effect/Schema";
++import * as ChildProcess from "effect/process/ChildProcess";
++
++import type { MuseSettings } from "../settings.ts";
++import { MuseSubscriptionUsage } from "./protocol.ts";
++import { makeMuseEnvironment } from "./sdk.ts";
++
++/** `muse usage --json` waits on one account request; a slow network must not stall the status probe. */
++const MUSE_CLI_USAGE_TIMEOUT_MS = 15_000;
++
++const decodeAllowance = Schema.decodeUnknownOption(MuseSubscriptionUsage);
++
++/**
++ * Parses `muse usage --json` schema 1, whose `allowance` matches the `usage/changed` payload.
++ * No allowance, another schema version or plain text is "no data", never zeros.
++ */
++export function parseMuseCliUsage(stdout: string): MuseSubscriptionUsage | null {
++  let parsed: unknown;
++  try {
++    parsed = JSON.parse(stdout.trim());
++  } catch {
++    return null;
++  }
++  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
++  const report = parsed as Record<string, unknown>;
++  if (report.schemaVersion !== 1) return null;
++  return Option.getOrNull(decodeAllowance(report.allowance));
++}
++
++/**
++ * Asks the installed CLI for the account allowance outside any session. Official, no model
++ * turn, so it spends no quota; failures and timeouts are simply "no data".
++ */
++export const readMuseCliUsage = Effect.fn("readMuseCliUsage")(function* (
++  settings: MuseSettings,
++  environment?: NodeJS.ProcessEnv,
++  cwd?: string,
++) {
++  if (!settings.enabled) return null;
++  const museEnvironment = providerProbeEnvironment(environment ?? makeMuseEnvironment());
++  const result = yield* Effect.gen(function* () {
++    const spawnCommand = yield* resolveSpawnCommand(settings.binaryPath, ["usage", "--json"], {
++      env: museEnvironment,
++    });
++    return yield* spawnAndCollect(
++      settings.binaryPath,
++      ChildProcess.make(spawnCommand.command, spawnCommand.args, {
++        env: museEnvironment,
++        shell: spawnCommand.shell,
++        ...(cwd ? { cwd } : {}),
++      }),
++    );
++  }).pipe(Effect.timeoutOption(MUSE_CLI_USAGE_TIMEOUT_MS), Effect.option);
++  const collected = Option.flatten(result);
++  if (Option.isNone(collected) || collected.value.code !== 0) return null;
++  return parseMuseCliUsage(collected.value.stdout);
++});
+diff --git a/packages/provider-muse/src/server/driver.ts b/packages/provider-muse/src/server/driver.ts
+index 96e923a2..1322372a 100644
+--- a/packages/provider-muse/src/server/driver.ts
++++ b/packages/provider-muse/src/server/driver.ts
+@@ -27,6 +27,8 @@ import { makeUsageLimits } from "@t3tools/provider-core/server/usageLimits";
+ import { enrichMuseSnapshot, latestMuseVersion, museMaintenance } from "./maintenance.ts";
+ import { makeMuseEnvironment } from "./sdk.ts";
+ import { museUsageReader } from "./usage.ts";
++import { readMuseCliUsage } from "./cliUsage.ts";
++import { museUsageToLimits } from "./usageLimits.ts";
+ import type * as MuseUsageHome from "./MuseUsageHome.ts";
+ import {
+   defaultProviderContinuationIdentity,
+@@ -108,9 +110,24 @@ export const MuseDriver: ProviderDriver<
+       accentColor,
+       continuationGroupKey: continuationIdentity.continuationKey,
+     });
+-    // Only a running CLI reports usage; status probes cannot fetch it.
++    // A running CLI pushes usage/changed; between sessions `muse usage --json` (no model turn)
++    // supplies the same account-wide allowance on each status refresh.
+     const latestUsage = yield* Ref.make<ProviderUsageLimitsReport | undefined>(undefined);
+     const usagePermit = yield* Semaphore.make(1);
++    const keepNewerUsage = (report: ProviderUsageLimitsReport) =>
++      usagePermit.withPermits(1)(
++        Ref.update(latestUsage, (previous) =>
++          previous && Date.parse(report.checkedAt) < Date.parse(previous.checkedAt)
++            ? previous
++            : report,
++        ),
++      );
++    const refreshCliUsage = readMuseCliUsage(effectiveConfig, processEnvironment, cwd).pipe(
++      Effect.flatMap((usage) =>
++        usage === null ? Effect.void : keepNewerUsage(museUsageToLimits(usage)),
++      ),
++      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
++    );
+     const withLatestUsage = (provider: ServerProvider) =>
+       Ref.get(latestUsage).pipe(
+         Effect.map((report): ServerProvider =>
+@@ -173,6 +190,7 @@ export const MuseDriver: ProviderDriver<
+         makePendingMuseProvider(settings.provider).pipe(Effect.map(stampIdentity)),
+       checkProvider: checkMuseProviderStatus(effectiveConfig, processEnvironment, cwd).pipe(
+         Effect.map(stampIdentity),
++        Effect.tap(() => refreshCliUsage),
+         Effect.flatMap(withLatestUsage),
+         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+         Effect.provideService(FileSystem.FileSystem, fileSystem),

@@ -1,0 +1,1456 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nodarela <330810062+nodarela@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 01:15:32 -0500
+Subject: [PATCH 1/3] feat(usage): quota cards for HTTP usage sources
+
+HTTP quota sources render through the same card component as native provider
+limits: identical track geometry, provider icon and accent, reset time and a
+single freshness line per source.
+
+- contracts: `mistral` joins the usage provider kinds. Quota windows accept an
+  optional money `amount` and a three-valued `payg`; a quota account may name
+  its usage `provider`. Everything new is optional, so older sources decode
+  unchanged, and a missing figure never reads as zero.
+- web: shared window card for native pools and HTTP sources; identity rules
+  (instance accent, then provider colour, then neutral) are pure and tested.
+- shared: quota sources keep their environment id so an account can resolve its
+  provider instance.
+- mobile: exhaustive provider label and colour records gain the new kind.
+
+New user-facing strings use `gt()`; translation catalogs were not regenerated.
+
+Co-Authored-By: Mistral Vibe <vibe@mistral.ai>
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../src/features/usage/providerColors.ts      |   1 +
+ .../src/features/usage/usageProviders.ts      |   2 +
+ apps/web/src/components/usage/UsageLimits.tsx |  52 ++++-
+ .../components/usage/UsageLimitsPooled.tsx    | 208 +++++++++++++-----
+ apps/web/src/components/usage/UsagePage.tsx   |   5 +-
+ .../usage/UsageProviderChart.test.ts          |   1 +
+ .../src/components/usage/quotaAmount.test.ts  | 134 +++++++++++
+ apps/web/src/components/usage/quotaAmount.ts  | 100 +++++++++
+ .../components/usage/usageProviders.test.ts   | 112 +++++++++-
+ .../src/components/usage/usageProviders.ts    |  93 +++++++-
+ .../src/components/usage/usageWindowCard.tsx  | 128 +++++++++++
+ .../contracts/src/providerUsageLimits.test.ts |  71 ++++++
+ packages/contracts/src/providerUsageLimits.ts |  35 +++
+ packages/contracts/src/usage.ts               |   1 +
+ packages/shared/src/usageLimits.test.ts       |  95 +++++++-
+ packages/shared/src/usageLimits.ts            |   3 +
+ 16 files changed, 971 insertions(+), 70 deletions(-)
+ create mode 100644 apps/web/src/components/usage/quotaAmount.test.ts
+ create mode 100644 apps/web/src/components/usage/quotaAmount.ts
+ create mode 100644 apps/web/src/components/usage/usageWindowCard.tsx
+ create mode 100644 packages/contracts/src/providerUsageLimits.test.ts
+
+diff --git a/apps/mobile/src/features/usage/providerColors.ts b/apps/mobile/src/features/usage/providerColors.ts
+index 683601e2..175a50b9 100644
+--- a/apps/mobile/src/features/usage/providerColors.ts
++++ b/apps/mobile/src/features/usage/providerColors.ts
+@@ -10,5 +10,6 @@ export function providerColors(scheme: "light" | "dark"): Record<UsageProviderKi
+     antigravity: "#8c7bd1",
+     pi: "#4d9f8a",
+     muse: "#0866ff",
++    mistral: "#fa520f",
+   };
+ }
+diff --git a/apps/mobile/src/features/usage/usageProviders.ts b/apps/mobile/src/features/usage/usageProviders.ts
+index 93825830..d621e4bf 100644
+--- a/apps/mobile/src/features/usage/usageProviders.ts
++++ b/apps/mobile/src/features/usage/usageProviders.ts
+@@ -11,6 +11,7 @@ export const PROVIDER_ORDER: readonly UsageProviderKind[] = [
+   "antigravity",
+   "pi",
+   "muse",
++  "mistral",
+ ];
+ 
+ export function usageProviderKind(driver: string): UsageProviderKind | null {
+@@ -27,6 +28,7 @@ export const PROVIDER_LABEL: Record<UsageProviderKind, string> = {
+   antigravity: "Antigravity",
+   pi: "Pi",
+   muse: "Muse Code",
++  mistral: "Mistral Vibe",
+ };
+ 
+ export function useProviderColors(): Record<UsageProviderKind, string> {
+diff --git a/apps/web/src/components/usage/UsageLimits.tsx b/apps/web/src/components/usage/UsageLimits.tsx
+index 03077275..02ec6649 100644
+--- a/apps/web/src/components/usage/UsageLimits.tsx
++++ b/apps/web/src/components/usage/UsageLimits.tsx
+@@ -18,7 +18,7 @@ import {
+   type ResetCreditChoice,
+ } from "@t3tools/shared/usageLimits";
+ import { GaugeIcon, TrendingDownIcon, TrendingUpIcon } from "lucide-react";
+-import { msg, T, useGT, useMessages } from "gt-react";
++import { msg, T, useGT, useLocale, useMessages } from "gt-react";
+ import { Fragment, useLayoutEffect, useState } from "react";
+ 
+ import { usePrimarySettings } from "../../hooks/useSettings";
+@@ -39,8 +39,9 @@ import {
+ } from "../ui/alert-dialog";
+ import { Button } from "../ui/button";
+ import { UsageLimitsPooled } from "./UsageLimitsPooled";
++import { quotaAmountParts } from "./quotaAmount";
+ import { formatResetsIn, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
+-import { PROVIDER_PRESENTATION } from "./usageProviders";
++import { NEUTRAL_QUOTA_COLOR, PROVIDER_PRESENTATION, providerBarColor } from "./usageProviders";
+ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+ 
+ const PACE: Record<LimitPace, { readonly label: string; readonly icon: typeof GaugeIcon }> = {
+@@ -55,13 +56,6 @@ const PACE: Record<LimitPace, { readonly label: string; readonly icon: typeof Ga
+   },
+ };
+ 
+-export function barColor(driver: ServerProvider["driver"]): string {
+-  const presentation = Object.values(PROVIDER_PRESENTATION).find(
+-    (entry) => entry.driverKind === driver,
+-  );
+-  return presentation?.color ?? "var(--foreground)";
+-}
+-
+ export function PaceIcon({ pace }: { readonly pace: LimitPace }) {
+   const Icon = PACE[pace].icon;
+   const m = useMessages();
+@@ -220,15 +214,19 @@ export function LimitWindows({
+   now,
+   compact = false,
+ }: {
+-  readonly driver: ServerProvider["driver"];
++  readonly driver?: ServerProvider["driver"] | undefined;
+   readonly accentColor?: string | undefined;
+   readonly windows: ReadonlyArray<ServerProviderUsageWindow>;
+   readonly now: number;
+   readonly compact?: boolean;
+ }) {
+-  const color = normalizeProviderAccentColor(accentColor) ?? barColor(driver);
++  // HTTP quota sources have no provider driver, so they fall back to the neutral accent.
++  const color =
++    normalizeProviderAccentColor(accentColor) ??
++    (driver === undefined ? NEUTRAL_QUOTA_COLOR : providerBarColor(driver));
+   const gt = useGT();
+   const m = useMessages();
++  const locale = useLocale();
+   return (
+     <div
+       className={
+@@ -240,6 +238,31 @@ export function LimitWindows({
+       {windows.map((window) => {
+         const pace = paceOf(window, now);
+         const resetsIn = formatResetsIn(window, now, m);
++        const amount = window.amount === undefined ? null : quotaAmountParts(window.amount, locale);
++        const amountText =
++          amount === null
++            ? null
++            : amount.used !== null && amount.remaining !== null
++              ? amount.derivedFromPercent
++                ? gt("{used} of {limit} · {remaining} left · derived from %", {
++                    used: amount.used,
++                    limit: amount.limit,
++                    remaining: amount.remaining,
++                  })
++                : gt("{used} of {limit} · {remaining} left", {
++                    used: amount.used,
++                    limit: amount.limit,
++                    remaining: amount.remaining,
++                  })
++              : gt("{limit} budget", { limit: amount.limit });
++        const paygText =
++          window.payg === "enabled"
++            ? gt("PAYG on")
++            : window.payg === "disabled"
++              ? gt("PAYG off")
++              : window.payg === "unknown"
++                ? gt("PAYG unknown")
++                : null;
+         return (
+           <Fragment key={window.id}>
+             <span className="flex min-w-0 items-center gap-2 text-xs">
+@@ -253,6 +276,13 @@ export function LimitWindows({
+               {pace ? <PaceIcon pace={pace} /> : null}
+               <span className="ms-auto shrink-0">{resetsIn ?? ""}</span>
+             </span>
++            {amountText === null && paygText === null ? null : (
++              <>
++                <span aria-hidden />
++                <span className="text-xs text-muted-foreground tabular-nums">{amountText}</span>
++                <span className="text-xs whitespace-nowrap text-muted-foreground">{paygText}</span>
++              </>
++            )}
+           </Fragment>
+         );
+       })}
+diff --git a/apps/web/src/components/usage/UsageLimitsPooled.tsx b/apps/web/src/components/usage/UsageLimitsPooled.tsx
+index 144bab9a..e0d66f20 100644
+--- a/apps/web/src/components/usage/UsageLimitsPooled.tsx
++++ b/apps/web/src/components/usage/UsageLimitsPooled.tsx
+@@ -12,7 +12,7 @@ import {
+   remainingPercent,
+   type ResetCreditChoice,
+ } from "@t3tools/shared/usageLimits";
+-import { T, Var, useGT, useMessages } from "gt-react";
++import { T, Var, useGT, useLocale, useMessages } from "gt-react";
+ import type { Popover as PopoverPrimitive } from "@base-ui/react/popover";
+ import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
+ import { AlertTriangleIcon, ExternalLinkIcon, TicketIcon } from "lucide-react";
+@@ -38,7 +38,14 @@ import { Button } from "../ui/button";
+ import { OpenAI } from "../Icons";
+ import { Alert, AlertTitle } from "../ui/alert";
+ import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
+-import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
++import { ResetCreditDialog, usePaceMark, useResetCredit } from "./UsageLimits";
++import { quotaAmountParts, quotaCardHeading, quotaStaleness } from "./quotaAmount";
++import {
++  providerBarColor,
++  quotaAccountIdentity,
++  resolveQuotaAccountProvider,
++} from "./usageProviders";
++import { UsageQuotaBar, UsageWindowCard } from "./usageWindowCard";
+ import {
+   collectExternalUsageLinks,
+   collectLimitNotices,
+@@ -403,6 +410,7 @@ function SegmentTriggers({
+           <button
+             ref={segmentRef}
+             type="button"
++            data-usage-window-segment=""
+             style={{ gridColumn: index, gridRow: 1, ...paceMark?.gappedTrack }}
+             aria-label={segmentLabel}
+             className="relative h-5 min-w-0 cursor-pointer rounded-md bg-muted text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background data-[popup-open]:ring-1 data-[popup-open]:ring-inset data-[popup-open]:ring-border @2xl/pool:h-8"
+@@ -414,12 +422,14 @@ function SegmentTriggers({
+           <div className="absolute inset-0" style={paceMark?.gap}>
+             <div
+               aria-hidden
++              data-usage-window-fill=""
+               className="absolute inset-y-0 left-0 rounded-md opacity-35"
+               style={{ width: `${remaining}%`, backgroundColor: color }}
+             />
+             {remaining < 100 && reset && refillPercent > 0 ? (
+               <div
+                 aria-hidden
++                data-usage-window-consumed=""
+                 className="absolute inset-y-0 right-0 opacity-20"
+                 style={{
+                   width: `${Math.min(100 - remaining, refillPercent)}%`,
+@@ -556,7 +566,7 @@ function PoolBar({
+   const restores = new Map(pool.resets.map((reset) => [reset.member.account.key, reset]));
+   const gt = useGT();
+   return (
+-    <div className="@container/pool min-w-0">
++    <div data-usage-window-bar="" className="@container/pool min-w-0">
+       <div
+         className="grid gap-x-1 gap-y-1"
+         style={{ gridTemplateColumns: `repeat(${pool.columns.length}, minmax(0, 1fr))` }}
+@@ -609,23 +619,13 @@ function PoolWindowCard({
+   const m = useMessages();
+   const nextRefill = pool.resets.find((reset) => reset.at > now && reset.restoresPercent > 0);
+   return (
+-    <div className="grid items-center gap-x-6 gap-y-3 rounded-lg border border-border/60 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
+-      <div className="flex flex-col gap-1">
+-        {label !== null ? (
+-          <span className="text-sm font-medium text-foreground">{label ?? pool.label}</span>
+-        ) : null}
+-        <span className="flex items-baseline gap-2">
+-          <span className="text-3xl font-semibold text-foreground tabular-nums">
+-            {pool.remainingPercent}%
+-          </span>
+-          <span className="inline-flex items-center gap-2 text-sm text-muted-foreground">
+-            <span>
+-              <T context="remaining usage percentage">left</T>
+-            </span>
+-            {pool.pace ? <PaceIcon pace={pool.pace} /> : null}
+-          </span>
+-        </span>
+-        {nextRefill && pool.columns.length > 1 ? (
++    <UsageWindowCard
++      label={label === null ? null : (label ?? pool.label)}
++      remainingPercent={pool.remainingPercent}
++      pace={pool.pace}
++      bar={<PoolBar pool={pool} color={color} now={now} />}
++      subline={
++        nextRefill && pool.columns.length > 1 ? (
+           <span className="text-xs text-muted-foreground tabular-nums">
+             <T context="usage limit refill">
+               <span className="font-medium text-foreground">
+@@ -634,24 +634,28 @@ function PoolWindowCard({
+               in <Var>{formatDuration(nextRefill.at - now, m)}</Var>
+             </T>
+           </span>
+-        ) : null}
+-      </div>
+-      <PoolBar pool={pool} color={color} now={now} />
+-      {description ? (
+-        <p className="text-xs text-muted-foreground md:col-span-2">{description}</p>
+-      ) : null}
+-    </div>
++        ) : null
++      }
++      details={description}
++    />
+   );
+ }
+ 
+ function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: number }) {
+-  const color = barColor(pool.driver);
++  const color = providerBarColor(pool.driver);
+   const label = providerClients.get(pool.driver)?.label ?? String(pool.driver);
+   const windows = displayLimitWindows(pool);
+   const m = useMessages();
+   return (
+-    <section className="flex flex-col gap-3">
++    <section className="flex flex-col gap-2">
+       <h2 className="flex items-center gap-2 text-sm font-medium text-foreground">
++        {/* The same dot every quota source heading carries, so a native provider and a source
++            that reports for it read as one identity. */}
++        <span
++          aria-hidden
++          className="size-2 shrink-0 rounded-full"
++          style={{ backgroundColor: color }}
++        />
+         <ProviderInstanceIcon
+           driverKind={pool.driver}
+           displayName={label}
+@@ -679,6 +683,21 @@ function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: nu
+   );
+ }
+ 
++/** Reads as the freshness of a quota source: an undatable reading is never presented as fresh. */
++function sourceFreshnessLabel(
++  checkedAt: string,
++  now: number,
++  gt: ReturnType<typeof useGT>,
++  locale: string,
++): string | null {
++  const checked = Date.parse(checkedAt);
++  if (!Number.isFinite(checked)) return gt("No update time");
++  const time = new Date(checked).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
++  return quotaStaleness(checkedAt, now).stale
++    ? gt("Stale · updated {time}", { time })
++    : gt("Updated {time}", { time });
++}
++
+ export function UsageLimitsPooled({
+   presentations,
+   now,
+@@ -688,6 +707,7 @@ export function UsageLimitsPooled({
+ }) {
+   const gt = useGT();
+   const m = useMessages();
++  const locale = useLocale();
+   const [segmentPopover] = useState(() => PopoverCreateHandle<SegmentPayload>());
+   const segmentPopoverActions = useRef<PopoverPrimitive.Root.Actions | null>(null);
+   const pools = collectLimitPools(collectLimitAccounts(presentations), now);
+@@ -695,7 +715,7 @@ export function UsageLimitsPooled({
+   const notices = collectLimitNotices(presentations, m);
+   const externalLinks = collectExternalUsageLinks(presentations, m);
+   return (
+-    <div className="flex flex-col gap-8">
++    <div className="flex flex-col gap-5">
+       {pools.length === 0 &&
+       notices.length === 0 &&
+       externalLinks.length === 0 &&
+@@ -724,31 +744,113 @@ export function UsageLimitsPooled({
+           ) : null
+         }
+       </Popover>
+-      {quotaSources.map((source) => (
+-        <section key={source.key} className="space-y-3 rounded-xl border p-4">
+-          <h2 className="text-sm font-medium">{source.label}</h2>
+-          {source.quotaAccounts?.map((account) => (
+-            <div key={account.id} className="space-y-1">
+-              <h3 className="text-sm font-medium">{account.label}</h3>
+-              {account.windows.map((window) => {
+-                const reset = formatResetsIn(window, now, m);
++      {quotaSources.map((source) => {
++        const freshness = sourceFreshnessLabel(source.checkedAt, now, gt, locale);
++        const providers = presentations.get(source.environmentId)?.serverConfig?.providers ?? [];
++        // One source can carry several accounts; the heading takes the identity the first account
++        // claims, and every card keeps its own accent so two providers never borrow one identity.
++        const heading = quotaAccountIdentity(providers, source.quotaAccounts?.[0]);
++        const headingInstance = resolveQuotaAccountProvider(
++          providers,
++          source.quotaAccounts?.[0]?.providerInstanceId,
++        );
++        return (
++          <section key={source.key} className="flex flex-col gap-2">
++            <h2 className="flex items-center gap-2 text-sm font-medium text-foreground">
++              <span
++                aria-hidden
++                className="size-2 shrink-0 rounded-full"
++                style={{ backgroundColor: heading.color }}
++              />
++              {heading.driverKind === undefined ? null : (
++                <ProviderInstanceIcon
++                  driverKind={heading.driverKind}
++                  {...(heading.acpRegistryAgentId === undefined
++                    ? {}
++                    : { acpRegistryAgentId: heading.acpRegistryAgentId })}
++                  displayName={
++                    heading.label ??
++                    headingInstance?.displayName ??
++                    headingInstance?.instanceId ??
++                    source.label
++                  }
++                  accentColor={headingInstance?.accentColor}
++                  acpRegistryIconUrl={headingInstance?.iconUrl}
++                  indicatorBackground="var(--background)"
++                  className="size-5"
++                  iconClassName="size-4 text-foreground/80"
++                />
++              )}
++              {source.label}
++              {freshness === null ? null : (
++                <span
++                  data-usage-source-freshness=""
++                  className="ms-auto text-xs font-normal text-muted-foreground tabular-nums"
++                >
++                  {freshness}
++                </span>
++              )}
++            </h2>
++            {source.quotaAccounts?.map((account) => {
++              // An HTTP source may name its usage provider or the instance an account belongs to.
++              // Reusing that identity keeps one provider looking like itself in both places.
++              const color = quotaAccountIdentity(providers, account).color;
++              return account.windows.map((window) => {
++                const remaining = remainingPercent(window);
++                const amount =
++                  window.amount === undefined ? null : quotaAmountParts(window.amount, locale);
++                const amountText =
++                  amount === null
++                    ? null
++                    : amount.used !== null && amount.remaining !== null
++                      ? amount.derivedFromPercent
++                        ? gt("{used} of {limit} · {remaining} left · derived from %", {
++                            used: amount.used,
++                            limit: amount.limit,
++                            remaining: amount.remaining,
++                          })
++                        : gt("{used} of {limit} · {remaining} left", {
++                            used: amount.used,
++                            limit: amount.limit,
++                            remaining: amount.remaining,
++                          })
++                      : gt("{limit} budget", { limit: amount.limit });
++                const paygText =
++                  window.payg === "enabled"
++                    ? gt("PAYG on")
++                    : window.payg === "disabled"
++                      ? gt("PAYG off")
++                      : window.payg === "unknown"
++                        ? gt("PAYG unknown")
++                        : null;
++                const headings = quotaCardHeading({
++                  accountLabel: account.label,
++                  windowLabel: window.label,
++                  hasAmount: window.amount !== undefined,
++                  windowCount: account.windows.length,
++                });
+                 return (
+-                  <div
+-                    key={window.id}
+-                    className="flex justify-between gap-3 text-sm text-muted-foreground"
+-                  >
+-                    <span>{window.label}</span>
+-                    <span>
+-                      {gt("{remaining}% left", { remaining: remainingPercent(window) })}
+-                      {reset ? ` · ${reset}` : ""}
+-                    </span>
+-                  </div>
++                  <UsageWindowCard
++                    key={`${account.id}:${window.id}`}
++                    label={headings.heading}
++                    remainingPercent={remaining}
++                    bar={
++                      <UsageQuotaBar
++                        remainingPercent={remaining}
++                        color={color}
++                        resetsIn={formatResetsIn(window, now, m)}
++                      />
++                    }
++                    details={
++                      [headings.detail, amountText, paygText].filter(Boolean).join(" · ") || null
++                    }
++                  />
+                 );
+-              })}
+-            </div>
+-          ))}
+-        </section>
+-      ))}
++              });
++            })}
++          </section>
++        );
++      })}
+       {externalLinks.map((link) => (
+         <section
+           key={link.url}
+diff --git a/apps/web/src/components/usage/UsagePage.tsx b/apps/web/src/components/usage/UsagePage.tsx
+index f4aa54b1..c1138ba2 100644
+--- a/apps/web/src/components/usage/UsagePage.tsx
++++ b/apps/web/src/components/usage/UsagePage.tsx
+@@ -99,6 +99,7 @@ import {
+ import {
+   PROVIDER_ORDER,
+   PROVIDER_PRESENTATION,
++  providerKindIconProps,
+   providersWithUsage,
+   rankProvidersByMetric,
+ } from "./usageProviders";
+@@ -1103,9 +1104,11 @@ function ProviderMark({
+   readonly className: string;
+ }) {
+   const presentation = PROVIDER_PRESENTATION[provider];
++  const icon = providerKindIconProps(provider);
+   return (
+     <ProviderInstanceIcon
+-      driverKind={presentation.driverKind}
++      driverKind={icon.driverKind}
++      acpRegistryAgentId={icon.acpRegistryAgentId}
+       displayName={presentation.label}
+       iconClassName={className}
+     />
+diff --git a/apps/web/src/components/usage/UsageProviderChart.test.ts b/apps/web/src/components/usage/UsageProviderChart.test.ts
+index c01a8b9d..9dcd469a 100644
+--- a/apps/web/src/components/usage/UsageProviderChart.test.ts
++++ b/apps/web/src/components/usage/UsageProviderChart.test.ts
+@@ -42,6 +42,7 @@ describe("buildPeriodColumns", () => {
+       { provider: "antigravity", value: 0 },
+       { provider: "pi", value: 5 },
+       { provider: "muse", value: 7 },
++      { provider: "mistral", value: 0 },
+     ]);
+   });
+ });
+diff --git a/apps/web/src/components/usage/quotaAmount.test.ts b/apps/web/src/components/usage/quotaAmount.test.ts
+new file mode 100644
+index 00000000..0fc6c03a
+--- /dev/null
++++ b/apps/web/src/components/usage/quotaAmount.test.ts
+@@ -0,0 +1,134 @@
++import { describe, expect, it } from "vite-plus/test";
++
++import {
++  consumedPercent,
++  formatMoneyAmount,
++  quotaAmountParts,
++  quotaCardHeading,
++  quotaStaleness,
++  quotaWindowHeading,
++} from "./quotaAmount";
++
++const NOW = Date.parse("2026-11-27T12:00:00Z");
++
++describe("formatMoneyAmount", () => {
++  it("formats with the currency of the payload", () => {
++    expect(formatMoneyAmount(200, "USD", "en-US")).toContain("$200.00");
++    expect(formatMoneyAmount(48.34, "EUR", "de-DE")).toContain("48,34");
++  });
++
++  it("falls back when the currency code is unknown", () => {
++    expect(formatMoneyAmount(10, "NOT-A-CURRENCY", "en-US")).toBe("10.00 NOT-A-CURRENCY");
++  });
++
++  it("keeps two decimals at most", () => {
++    expect(formatMoneyAmount(48.335, "USD", "en-US")).toContain("48.34");
++  });
++});
++
++describe("quotaAmountParts", () => {
++  it("carries limit, used and remaining when all are reported", () => {
++    const parts = quotaAmountParts(
++      { limit: 200, used: 62.5, remaining: 137.5, currency: "USD", derivedFromPercent: true },
++      "en-US",
++    );
++    expect(parts.limit).toContain("200.00");
++    expect(parts.used).toContain("62.50");
++    expect(parts.remaining).toContain("137.50");
++    expect(parts.derivedFromPercent).toBe(true);
++  });
++
++  it("leaves used and remaining null when the source only reports the cap", () => {
++    const parts = quotaAmountParts({ limit: 40, currency: "USD" }, "en-US");
++    expect(parts.used).toBeNull();
++    expect(parts.remaining).toBeNull();
++    expect(parts.derivedFromPercent).toBe(false);
++  });
++
++  it("does not infer 'derived' from a missing flag", () => {
++    const parts = quotaAmountParts({ limit: 40, used: 1, currency: "USD" }, "en-US");
++    expect(parts.derivedFromPercent).toBe(false);
++  });
++});
++
++describe("consumedPercent", () => {
++  it("rounds and clamps into 0..100", () => {
++    expect(consumedPercent(42.4)).toBe(42);
++    expect(consumedPercent(-4)).toBe(0);
++    expect(consumedPercent(140)).toBe(100);
++    expect(consumedPercent(Number.NaN)).toBe(0);
++  });
++});
++
++describe("quotaStaleness", () => {
++  it("treats a fresh reading as fresh", () => {
++    expect(quotaStaleness("2026-11-27T11:58:30Z", NOW)).toEqual({ stale: false, ageMs: 90_000 });
++  });
++
++  it("flags a reading older than the window", () => {
++    expect(quotaStaleness("2026-11-27T11:50:00Z", NOW).stale).toBe(true);
++  });
++
++  it("treats an unreadable timestamp as stale instead of fresh", () => {
++    expect(quotaStaleness("not-a-date", NOW)).toEqual({ stale: true, ageMs: null });
++  });
++
++  it("tolerates a clock skew that makes the reading look future-dated", () => {
++    expect(quotaStaleness("2026-11-27T12:01:00Z", NOW)).toEqual({ stale: false, ageMs: 0 });
++  });
++});
++
++describe("quotaWindowHeading", () => {
++  it("qualifies a bare window label with its account", () => {
++    expect(quotaWindowHeading("Team A", "Weekly", false)).toBe("Team A · Weekly");
++    expect(quotaWindowHeading("Team A", "5 h", false)).toBe("Team A · 5 h");
++  });
++
++  it("keeps a label that already names the account", () => {
++    expect(quotaWindowHeading("Team A", "Team A · Weekly", false)).toBe("Team A · Weekly");
++  });
++
++  it("keeps the account alone when the window carries money", () => {
++    expect(quotaWindowHeading("Vibe Code", "$25.00 of $100.00 · $75.00 left", true)).toBe(
++      "Vibe Code",
++    );
++  });
++});
++
++describe("quotaCardHeading", () => {
++  it("names the window when the account has several", () => {
++    expect(
++      quotaCardHeading({
++        accountLabel: "Team A",
++        windowLabel: "Weekly",
++        hasAmount: false,
++        windowCount: 2,
++      }),
++    ).toEqual({ heading: "Team A · Weekly", detail: null });
++  });
++
++  it("keeps the account alone and parks its label when the window carries money", () => {
++    expect(
++      quotaCardHeading({
++        accountLabel: "Vibe Code",
++        windowLabel: "85.00 EUR of 200.00 EUR · 115.00 EUR left",
++        hasAmount: false,
++        windowCount: 1,
++      }),
++    ).toEqual({
++      heading: "Vibe Code",
++      detail: "85.00 EUR of 200.00 EUR · 115.00 EUR left",
++    });
++  });
++
++  it("keeps a single window's name as detail instead of crowding the heading", () => {
++    expect(
++      quotaCardHeading({
++        accountLabel: "Demo Vibe (synthetic)",
++        windowLabel: "Demo budget",
++        hasAmount: true,
++        windowCount: 1,
++      }),
++    ).toEqual({ heading: "Demo Vibe (synthetic)", detail: "Demo budget" });
++  });
++});
+diff --git a/apps/web/src/components/usage/quotaAmount.ts b/apps/web/src/components/usage/quotaAmount.ts
+new file mode 100644
+index 00000000..4ef125d6
+--- /dev/null
++++ b/apps/web/src/components/usage/quotaAmount.ts
+@@ -0,0 +1,100 @@
++import type { UsageWindowAmount } from "@t3tools/contracts";
++
++/** A money budget broken into display strings; every part may be missing except the cap. */
++export interface QuotaAmountParts {
++  readonly limit: string;
++  readonly used: string | null;
++  readonly remaining: string | null;
++  readonly currency: string;
++  /** `used` and `remaining` came from the percentage, so they are not billed figures. */
++  readonly derivedFromPercent: boolean;
++}
++
++/** Currency formatting falls back to a plain amount when the locale or currency code is unknown. */
++export function formatMoneyAmount(value: number, currency: string, locale: string): string {
++  try {
++    return new Intl.NumberFormat(locale, {
++      style: "currency",
++      currency,
++      maximumFractionDigits: 2,
++    }).format(value);
++  } catch {
++    return `${value.toFixed(2)} ${currency}`;
++  }
++}
++
++export function quotaAmountParts(amount: UsageWindowAmount, locale: string): QuotaAmountParts {
++  return {
++    limit: formatMoneyAmount(amount.limit, amount.currency, locale),
++    used:
++      amount.used === undefined ? null : formatMoneyAmount(amount.used, amount.currency, locale),
++    remaining:
++      amount.remaining === undefined
++        ? null
++        : formatMoneyAmount(amount.remaining, amount.currency, locale),
++    currency: amount.currency,
++    derivedFromPercent: amount.derivedFromPercent === true,
++  };
++}
++
++/** Percent consumed, clamped: the bar shows consumption while the payload reports `usedPercent`. */
++export function consumedPercent(usedPercent: number): number {
++  if (!Number.isFinite(usedPercent)) return 0;
++  return Math.max(0, Math.min(100, Math.round(usedPercent)));
++}
++
++export interface QuotaStaleness {
++  /** The reading is older than the freshness window. */
++  readonly stale: boolean;
++  /** Age in milliseconds, or null when the timestamp cannot be read. */
++  readonly ageMs: number | null;
++}
++
++/**
++ * An unreadable timestamp counts as stale: a limit nobody can date is not a fresh reading.
++ */
++export function quotaStaleness(
++  checkedAt: string,
++  now: number,
++  staleAfterMs = 5 * 60_000,
++): QuotaStaleness {
++  const checked = Date.parse(checkedAt);
++  if (!Number.isFinite(checked)) return { stale: true, ageMs: null };
++  const ageMs = Math.max(0, now - checked);
++  return { stale: ageMs > staleAfterMs, ageMs };
++}
++
++/**
++ * The heading of a quota card. An account names its windows, so a bare window label ("Weekly") is
++ * qualified with the account ("Team A · Weekly"); a window that carries a money budget keeps the
++ * account name alone, because its label is the money sentence and that belongs on the details line.
++ */
++export function quotaWindowHeading(
++  accountLabel: string,
++  windowLabel: string,
++  hasAmount: boolean,
++): string {
++  if (hasAmount) return accountLabel;
++  return windowLabel.startsWith(accountLabel) ? windowLabel : `${accountLabel} · ${windowLabel}`;
++}
++
++/**
++ * Heading and extra detail line for one quota window. A window label that is really a data sentence
++ * (a source may put the money figures there) must not become the heading; it belongs on the
++ * details line, where money is already shown. A single-window account needs no window name in the
++ * heading, and a multi-window one does: "Team A · Weekly" against "Team A · 5 h".
++ */
++export function quotaCardHeading(input: {
++  readonly accountLabel: string;
++  readonly windowLabel: string;
++  readonly hasAmount: boolean;
++  readonly windowCount: number;
++}): { readonly heading: string; readonly detail: string | null } {
++  if (input.hasAmount || input.windowCount === 1) {
++    return { heading: input.accountLabel, detail: input.windowLabel };
++  }
++  return {
++    heading: quotaWindowHeading(input.accountLabel, input.windowLabel, false),
++    detail: null,
++  };
++}
+diff --git a/apps/web/src/components/usage/usageProviders.test.ts b/apps/web/src/components/usage/usageProviders.test.ts
+index 48e4545e..b6e69fac 100644
+--- a/apps/web/src/components/usage/usageProviders.test.ts
++++ b/apps/web/src/components/usage/usageProviders.test.ts
+@@ -1,6 +1,14 @@
++import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+ import { describe, expect, it } from "vite-plus/test";
+ 
+-import { rankProvidersByMetric } from "./usageProviders";
++import {
++  NEUTRAL_QUOTA_COLOR,
++  providerBarColor,
++  providerKindIconProps,
++  quotaAccountIdentity,
++  rankProvidersByMetric,
++  resolveQuotaAccountProvider,
++} from "./usageProviders";
+ 
+ describe("rankProvidersByMetric", () => {
+   it("ranks by the selected metric, highest first", () => {
+@@ -26,3 +34,105 @@ describe("rankProvidersByMetric", () => {
+     expect(providers).toEqual(["claude", "codex", "grok"]);
+   });
+ });
++
++describe("resolveQuotaAccountProvider", () => {
++  const opencode = {
++    instanceId: ProviderInstanceId.make("opencode"),
++    driver: ProviderDriverKind.make("opencode"),
++    accentColor: "#5b9bbd",
++  } as ServerProvider;
++  const codex = {
++    instanceId: ProviderInstanceId.make("codex"),
++    driver: ProviderDriverKind.make("codex"),
++  } as ServerProvider;
++
++  it("finds the instance whose icon and accent an HTTP quota account borrows", () => {
++    expect(
++      resolveQuotaAccountProvider([codex, opencode], ProviderInstanceId.make("opencode")),
++    ).toBe(opencode);
++  });
++
++  it("returns nothing when the account names no instance", () => {
++    expect(resolveQuotaAccountProvider([opencode], undefined)).toBeUndefined();
++  });
++
++  it("returns nothing for an unknown instance so the neutral accent applies", () => {
++    expect(
++      resolveQuotaAccountProvider([opencode], ProviderInstanceId.make("removed-instance")),
++    ).toBeUndefined();
++  });
++
++  it("does not invent an instance when the environment reports none", () => {
++    expect(resolveQuotaAccountProvider([], ProviderInstanceId.make("opencode"))).toBeUndefined();
++  });
++});
++
++describe("quotaAccountIdentity", () => {
++  const mistralInstance = {
++    instanceId: ProviderInstanceId.make("acpRegistry_mistral_vibe"),
++    driver: ProviderDriverKind.make("acpRegistry"),
++    displayName: "Mistral Vibe",
++  } as ServerProvider;
++
++  it("gives a source that names its provider the accent and mark Tokens and Cost use", () => {
++    const identity = quotaAccountIdentity([], { provider: "mistral" } as never);
++    expect(identity.color).toBe("#fa520f");
++    // Mistral Vibe is distributed through the ACP registry, so its logo comes from there.
++    expect(identity.driverKind).toBe("acpRegistry");
++    expect(identity.acpRegistryAgentId).toBe("mistral-vibe");
++    expect(identity.label).toBe("Mistral Vibe");
++  });
++
++  it("keeps a bundled provider on its own driver and brand color", () => {
++    const identity = quotaAccountIdentity([], { provider: "opencode" } as never);
++    expect(identity.color).toBe("#5b9bbd");
++    expect(identity.driverKind).toBe("opencode");
++    expect(identity.acpRegistryAgentId).toBeUndefined();
++  });
++
++  it("prefers the instance's own accent over the brand colour", () => {
++    const accented = { ...mistralInstance, accentColor: "#123456" } as ServerProvider;
++    const identity = quotaAccountIdentity([accented], {
++      provider: "mistral",
++      providerInstanceId: ProviderInstanceId.make("acpRegistry_mistral_vibe"),
++    } as never);
++    expect(identity.color).toBe("#123456");
++    expect(identity.label).toBe("Mistral Vibe");
++  });
++
++  it("falls back to the named instance when the account names no provider", () => {
++    const identity = quotaAccountIdentity([mistralInstance], {
++      providerInstanceId: ProviderInstanceId.make("acpRegistry_mistral_vibe"),
++    } as never);
++    expect(identity.driverKind).toBe("acpRegistry");
++    // No accent on the instance and no brand in the table for registry agents: page foreground.
++    expect(identity.color).toBe("var(--foreground)");
++  });
++
++  it("keeps the neutral accent when nothing identifies the source", () => {
++    const identity = quotaAccountIdentity([], undefined);
++    expect(identity.color).toBe(NEUTRAL_QUOTA_COLOR);
++    expect(identity.driverKind).toBeUndefined();
++    expect(identity.label).toBeUndefined();
++  });
++});
++
++describe("providerBarColor and providerKindIconProps", () => {
++  it("colours a native provider by its driver", () => {
++    expect(providerBarColor(ProviderDriverKind.make("claudeAgent"))).toBe("#d97757");
++    expect(providerBarColor(ProviderDriverKind.make("opencode"))).toBe("#5b9bbd");
++    // An unknown driver keeps the page's foreground instead of a made-up brand.
++    expect(providerBarColor(ProviderDriverKind.make("unlisted-driver"))).toBe("var(--foreground)");
++  });
++
++  it("draws registry agents through the registry icon path", () => {
++    expect(providerKindIconProps("mistral")).toEqual({
++      driverKind: "acpRegistry",
++      acpRegistryAgentId: "mistral-vibe",
++    });
++    expect(providerKindIconProps("codex")).toEqual({
++      driverKind: "codex",
++      acpRegistryAgentId: undefined,
++    });
++  });
++});
+diff --git a/apps/web/src/components/usage/usageProviders.ts b/apps/web/src/components/usage/usageProviders.ts
+index ba86171e..e975a615 100644
+--- a/apps/web/src/components/usage/usageProviders.ts
++++ b/apps/web/src/components/usage/usageProviders.ts
+@@ -2,15 +2,24 @@ import type { UsageProviderKind } from "@t3tools/contracts";
+ 
+ import { ProviderDriverKind } from "@t3tools/contracts";
+ 
++import type { HttpQuotaAccount, ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
++
++import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
++
+ import type { UsageMetric } from "./usageShortcuts";
+ 
+ type UsageProviderPresentation = {
+   readonly label: string;
+   readonly color: string;
+   readonly driverKind: ProviderDriverKind;
++  /**
++   * Providers distributed through the ACP registry publish their logo there instead of shipping it
++   * in the bundle. Naming the agent keeps Limits, Tokens and Cost on the same mark.
++   */
++  readonly registryAgentId?: string;
+ };
+ 
+-export const PROVIDER_PRESENTATION = {
++export const PROVIDER_PRESENTATION: Record<UsageProviderKind, UsageProviderPresentation> = {
+   codex: {
+     label: "Codex",
+     color: "var(--contrast-foreground)",
+@@ -47,10 +56,30 @@ export const PROVIDER_PRESENTATION = {
+     color: "#0866ff",
+     driverKind: ProviderDriverKind.make("muse"),
+   },
+-} satisfies Record<UsageProviderKind, UsageProviderPresentation>;
++  mistral: {
++    // oxlint-disable-next-line t3code/no-untranslated-copy -- product name
++    label: "Mistral Vibe",
++    color: "#fa520f",
++    driverKind: ProviderDriverKind.make("mistral-vibe"),
++    registryAgentId: "mistral-vibe",
++  },
++};
+ 
+ export const PROVIDER_ORDER = Object.keys(PROVIDER_PRESENTATION) as UsageProviderKind[];
+ 
++/**
++ * The provider instance behind a quota account of an HTTP source. Its driver and accent make the
++ * bars read exactly like native ones; an unmapped or missing id simply falls back to the neutral
++ * accent, so a source never breaks the page.
++ */
++export function resolveQuotaAccountProvider(
++  providers: readonly ServerProvider[],
++  providerInstanceId: ProviderInstanceId | undefined,
++): ServerProvider | undefined {
++  if (providerInstanceId === undefined) return undefined;
++  return providers.find((provider) => provider.instanceId === providerInstanceId);
++}
++
+ export function providersWithUsage(
+   totals: readonly {
+     readonly provider: UsageProviderKind;
+@@ -80,3 +109,63 @@ export function rankProvidersByMetric(
+     totals.find((entry) => entry.provider === provider)?.[field] ?? 0;
+   return providers.toSorted((left, right) => value(right) - value(left));
+ }
++
++/**
++ * How to draw a provider's mark. Bundled logos keep their driver; a registry agent is drawn by the
++ * registry icon path, which is the same allowlisted CDN URL the provider settings already load.
++ */
++export function providerKindIconProps(provider: UsageProviderKind): {
++  readonly driverKind: ProviderDriverKind;
++  readonly acpRegistryAgentId: string | undefined;
++} {
++  const presentation = PROVIDER_PRESENTATION[provider];
++  return presentation.registryAgentId === undefined
++    ? { driverKind: presentation.driverKind, acpRegistryAgentId: undefined }
++    : {
++        driverKind: ProviderDriverKind.make("acpRegistry"),
++        acpRegistryAgentId: presentation.registryAgentId,
++      };
++}
++
++/** A provider with no brand color keeps the page's neutral accent instead of borrowing one. */
++export const NEUTRAL_QUOTA_COLOR = "var(--contrast-foreground)";
++
++/** The accent a native provider's bars use, by the driver that reports them. */
++export function providerBarColor(driver: ProviderDriverKind): string {
++  const presentation = Object.values(PROVIDER_PRESENTATION).find(
++    (entry) => entry.driverKind === driver,
++  );
++  return presentation?.color ?? "var(--foreground)";
++}
++
++/**
++ * The identity a quota account claims. A source that names its usage provider gets the accent and
++ * mark Tokens and Cost already give that provider; otherwise the provider instance the account
++ * belongs to decides, and a source that names neither keeps the neutral accent rather than
++ * borrowing one it does not have.
++ */
++export function quotaAccountIdentity(
++  providers: readonly ServerProvider[],
++  account: HttpQuotaAccount | undefined,
++): {
++  readonly color: string;
++  readonly driverKind: ProviderDriverKind | undefined;
++  readonly acpRegistryAgentId: string | undefined;
++  readonly label: string | undefined;
++} {
++  const instance = resolveQuotaAccountProvider(providers, account?.providerInstanceId);
++  const accent = normalizeProviderAccentColor(instance?.accentColor);
++  const presented =
++    account?.provider === undefined ? undefined : PROVIDER_PRESENTATION[account.provider];
++  const icon =
++    account?.provider === undefined ? undefined : providerKindIconProps(account.provider);
++  return {
++    color:
++      accent ??
++      presented?.color ??
++      (instance === undefined ? NEUTRAL_QUOTA_COLOR : providerBarColor(instance.driver)),
++    driverKind: icon?.driverKind ?? instance?.driver,
++    acpRegistryAgentId: icon?.acpRegistryAgentId,
++    label: presented?.label ?? instance?.displayName,
++  };
++}
+diff --git a/apps/web/src/components/usage/usageWindowCard.tsx b/apps/web/src/components/usage/usageWindowCard.tsx
+new file mode 100644
+index 00000000..5b6a39b0
+--- /dev/null
++++ b/apps/web/src/components/usage/usageWindowCard.tsx
+@@ -0,0 +1,128 @@
++import type { LimitPace } from "@t3tools/shared/usageLimits";
++import { T } from "gt-react";
++import type { ReactNode } from "react";
++
++import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
++import { PaceIcon } from "./UsageLimits";
++
++/**
++ * One usage window as a card. Native providers and HTTP quota sources render through this same
++ * component, so a provider's identity and its numbers are the only things that change: the grid,
++ * the 3xl percentage, the bar height and the paddings stay identical by construction.
++ */
++export function UsageWindowCard({
++  label,
++  remainingPercent,
++  pace,
++  bar,
++  subline,
++  details,
++}: {
++  readonly label?: string | null | undefined;
++  readonly remainingPercent: number;
++  readonly pace?: LimitPace | null | undefined;
++  /** The bar itself: native pools pass their segmented one, HTTP sources the single one below. */
++  readonly bar: ReactNode;
++  /** A line under the percentage, such as a banked refill. */
++  readonly subline?: ReactNode;
++  /** Extra provider data (money, PAYG) on its own line, as the Cursor card does. */
++  readonly details?: string | null | undefined;
++}) {
++  return (
++    <div
++      data-usage-window-card=""
++      className="grid items-center gap-x-6 gap-y-3 rounded-lg border border-border/60 p-3 md:grid-cols-[11.5rem_minmax(0,1fr)]"
++    >
++      <div className="flex flex-col gap-1">
++        {label === null || label === undefined ? null : (
++          // One line, always: a label that wraps would make one card taller than its neighbour.
++          <Tooltip>
++            <TooltipTrigger
++              render={
++                <span
++                  data-usage-window-label=""
++                  className="min-w-0 truncate text-sm font-medium text-foreground"
++                />
++              }
++            >
++              {label}
++            </TooltipTrigger>
++            <TooltipPopup>{label}</TooltipPopup>
++          </Tooltip>
++        )}
++        <span className="flex items-baseline gap-2">
++          <span
++            data-usage-window-percent=""
++            className="text-3xl font-semibold text-foreground tabular-nums"
++          >
++            {remainingPercent}%
++          </span>
++          <span className="inline-flex items-center gap-2 text-sm text-muted-foreground">
++            <span>
++              <T context="remaining usage percentage">left</T>
++            </span>
++            {pace ? <PaceIcon pace={pace} /> : null}
++          </span>
++        </span>
++        {subline}
++      </div>
++      {bar}
++      {details ? (
++        <p data-usage-window-details="" className="text-xs text-muted-foreground md:col-span-2">
++          {details}
++        </p>
++      ) : null}
++    </div>
++  );
++}
++
++/**
++ * A single-window bar with the native geometry and texture: same track height and radius, same
++ * 35% fill, same 20% hatch on the consumed part. An HTTP source has one window per card, so the
++ * remaining width after the fill is exactly the consumed share.
++ */
++export function UsageQuotaBar({
++  remainingPercent,
++  color,
++  resetsIn,
++}: {
++  readonly remainingPercent: number;
++  readonly color: string;
++  readonly resetsIn?: string | null | undefined;
++}) {
++  const consumed = Math.max(0, Math.min(100, 100 - remainingPercent));
++  return (
++    <div data-usage-window-bar="" className="@container/pool min-w-0">
++      <div className="relative h-5 min-w-0 rounded-md bg-muted @2xl/pool:h-8">
++        <div aria-hidden className="absolute inset-0 overflow-hidden rounded-md">
++          <div
++            aria-hidden
++            data-usage-window-fill=""
++            className="absolute inset-y-0 left-0 rounded-md opacity-35"
++            style={{ width: `${remainingPercent}%`, backgroundColor: color }}
++          />
++          {consumed > 0 ? (
++            <div
++              aria-hidden
++              data-usage-window-consumed=""
++              className="absolute inset-y-0 right-0 opacity-20"
++              style={{
++                width: `${consumed}%`,
++                // Same whole-pixel tile as the native segment so the stripes rasterize equally.
++                backgroundImage: `repeating-linear-gradient(135deg, transparent 0 1px, ${color} 1px 2px, transparent 2px 50%)`,
++                backgroundSize: "7px 7px",
++              }}
++            />
++          ) : null}
++        </div>
++        <div className="relative hidden h-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-2 text-xs @2xl/pool:flex">
++          {resetsIn ? (
++            <span className="ms-auto flex min-w-0 items-center gap-1.5 overflow-hidden rounded-sm bg-background/85 px-1.5 py-0.5 text-2xs whitespace-nowrap text-foreground tabular-nums">
++              {resetsIn}
++            </span>
++          ) : null}
++        </div>
++      </div>
++    </div>
++  );
++}
+diff --git a/packages/contracts/src/providerUsageLimits.test.ts b/packages/contracts/src/providerUsageLimits.test.ts
+new file mode 100644
+index 00000000..a4c90b9a
+--- /dev/null
++++ b/packages/contracts/src/providerUsageLimits.test.ts
+@@ -0,0 +1,71 @@
++import { describe, expect, it } from "vite-plus/test";
++import * as Schema from "effect/Schema";
++
++import { HttpQuotaResponse } from "./providerUsageLimits.ts";
++
++const decode = Schema.decodeUnknownSync(HttpQuotaResponse);
++
++const account = (window: Record<string, unknown>) => ({
++  version: 1,
++  accounts: [{ id: "demo", label: "Demo", windows: [window] }],
++});
++
++const baseWindow = {
++  id: "w1",
++  kind: "monthly",
++  label: "Monthly budget",
++  usedPercent: 25,
++};
++
++describe("HttpQuotaResponse windows", () => {
++  it("accepts a window without money, as the adapter has always sent it", () => {
++    expect(decode(account(baseWindow)).accounts[0]?.windows[0]?.usedPercent).toBe(25);
++  });
++
++  it("accepts a reported money budget with currency and PAYG state", () => {
++    const decoded = decode(
++      account({
++        ...baseWindow,
++        amount: { limit: 100, used: 25, remaining: 75, currency: "USD" },
++        payg: "disabled",
++      }),
++    );
++    expect(decoded.accounts[0]?.windows[0]?.amount).toEqual({
++      limit: 100,
++      used: 25,
++      remaining: 75,
++      currency: "USD",
++    });
++    expect(decoded.accounts[0]?.windows[0]?.payg).toBe("disabled");
++  });
++
++  it("accepts a cap without spend, because a missing figure is not a zero", () => {
++    const decoded = decode(account({ ...baseWindow, amount: { limit: 20, currency: "EUR" } }));
++    expect(decoded.accounts[0]?.windows[0]?.amount?.used).toBeUndefined();
++    expect(decoded.accounts[0]?.windows[0]?.amount?.remaining).toBeUndefined();
++  });
++
++  it("accepts an unknown PAYG state", () => {
++    expect(decode(account({ ...baseWindow, payg: "unknown" })).accounts[0]?.windows[0]?.payg).toBe(
++      "unknown",
++    );
++  });
++
++  it("rejects a negative or non-finite cap", () => {
++    expect(() =>
++      decode(account({ ...baseWindow, amount: { limit: -1, currency: "USD" } })),
++    ).toThrow();
++  });
++
++  it("rejects an empty currency", () => {
++    expect(() => decode(account({ ...baseWindow, amount: { limit: 10, currency: "" } }))).toThrow();
++  });
++
++  it("rejects a percentage outside 0..100", () => {
++    expect(() => decode(account({ ...baseWindow, usedPercent: 140 }))).toThrow();
++  });
++
++  it("rejects a PAYG value outside the three states", () => {
++    expect(() => decode(account({ ...baseWindow, payg: "yes" }))).toThrow();
++  });
++});
+diff --git a/packages/contracts/src/providerUsageLimits.ts b/packages/contracts/src/providerUsageLimits.ts
+index 342aa266..0e32e27f 100644
+--- a/packages/contracts/src/providerUsageLimits.ts
++++ b/packages/contracts/src/providerUsageLimits.ts
+@@ -8,6 +8,28 @@ import {
+ } from "./baseSchemas.ts";
+ import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
+ import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
++import { UsageProviderKind } from "./usage.ts";
++
++const NonNegativeNumber = Schema.Number.check(Schema.isGreaterThanOrEqualTo(0));
++
++/**
++ * A money budget that travels with a window. Every field is optional except the cap and its
++ * currency: a source may know the cap without knowing the spend, and such a gap must read as
++ * unknown rather than as zero.
++ */
++export const UsageWindowAmount = Schema.Struct({
++  used: Schema.optional(NonNegativeNumber),
++  limit: NonNegativeNumber,
++  remaining: Schema.optional(NonNegativeNumber),
++  currency: TrimmedNonEmptyString,
++  /** `used` and `remaining` were derived from `usedPercent` by the source, not reported as money. */
++  derivedFromPercent: Schema.optional(Schema.Boolean),
++});
++export type UsageWindowAmount = typeof UsageWindowAmount.Type;
++
++/** Pay-as-you-go is three-valued: silence is not a "no". */
++export const UsageWindowPayg = Schema.Literals(["enabled", "disabled", "unknown"]);
++export type UsageWindowPayg = typeof UsageWindowPayg.Type;
+ 
+ /** Stable per-provider ids let sparse updates merge with full probes. */
+ export const ServerProviderUsageWindow = Schema.Struct({
+@@ -18,6 +40,9 @@ export const ServerProviderUsageWindow = Schema.Struct({
+   modelIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+   providerIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+   usedPercent: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
++  /** Money budget for this window, when the source reports one. */
++  amount: Schema.optional(UsageWindowAmount),
++  payg: Schema.optional(UsageWindowPayg),
+   resetsAt: Schema.optional(IsoDateTime),
+   windowDurationMins: Schema.optional(NonNegativeInt),
+ });
+@@ -88,17 +113,27 @@ export const HttpQuotaAccount = Schema.Struct({
+   id: TrimmedNonEmptyString,
+   label: TrimmedNonEmptyString,
+   providerInstanceId: Schema.optional(ProviderInstanceId),
++  /**
++   * The usage provider this account reports for. A source that names it gets that provider's icon
++   * and accent on its cards: the same identity Tokens and Cost already give it. Unknown or absent
++   * keeps the neutral accent, so a source never claims an identity it does not have.
++   */
++  provider: Schema.optional(UsageProviderKind),
+   windows: Schema.Array(
+     Schema.Struct({
+       id: ServerProviderUsageWindow.fields.id,
+       kind: ServerProviderUsageWindow.fields.kind,
+       label: ServerProviderUsageWindow.fields.label,
+       usedPercent: ServerProviderUsageWindow.fields.usedPercent,
++      amount: ServerProviderUsageWindow.fields.amount,
++      payg: ServerProviderUsageWindow.fields.payg,
+       resetsAt: ServerProviderUsageWindow.fields.resetsAt,
+     }),
+   ),
+ });
+ 
++export type HttpQuotaAccount = typeof HttpQuotaAccount.Type;
++
+ export const HttpQuotaResponse = Schema.Struct({
+   version: Schema.Literal(1),
+   accounts: Schema.Array(HttpQuotaAccount),
+diff --git a/packages/contracts/src/usage.ts b/packages/contracts/src/usage.ts
+index 427d6c93..5ae0b861 100644
+--- a/packages/contracts/src/usage.ts
++++ b/packages/contracts/src/usage.ts
+@@ -16,6 +16,7 @@ export const UsageProviderKind = Schema.Literals([
+   "antigravity",
+   "pi",
+   "muse",
++  "mistral",
+ ]);
+ export type UsageProviderKind = typeof UsageProviderKind.Type;
+ 
+diff --git a/packages/shared/src/usageLimits.test.ts b/packages/shared/src/usageLimits.test.ts
+index b2ce03d0..1bf02bf8 100644
+--- a/packages/shared/src/usageLimits.test.ts
++++ b/packages/shared/src/usageLimits.test.ts
+@@ -18,6 +18,7 @@ import {
+   withUsageLimitsCommands,
+   collectLimitAccounts,
+   collectExternalUsageLinks,
++  collectHttpQuotaSources,
+   collectLimitPools,
+   elapsedShare,
+   exhaustedUsageWindow,
+@@ -408,7 +409,7 @@ describe("pools", () => {
+       usageLimits: {
+         checkedAt,
+         credentialFingerprint: "google-key",
+-        windows: [{ ...window, id: "gemini-weekly", usedPercent: 20 }],
++        windows: [{ ...window, id: "demo-weekly", usedPercent: 20 }],
+       },
+     });
+     const hubAccount = {
+@@ -417,7 +418,7 @@ describe("pools", () => {
+       usageLimits: {
+         checkedAt: "2026-09-03T11:30:00.000Z",
+         credentialFingerprint: "google-key",
+-        windows: [{ ...window, id: "gemini-weekly", usedPercent: 30 }],
++        windows: [{ ...window, id: "demo-weekly", usedPercent: 30 }],
+       },
+     };
+     const accounts = collectLimitAccounts(
+@@ -2034,3 +2035,93 @@ describe("ChatGPT sharing presentation", () => {
+     ).toBe(false);
+   });
+ });
++
++describe("HTTP quota sources", () => {
++  const opencode = provider({
++    instanceId: ProviderInstanceId.make("opencode"),
++    driver: ProviderDriverKind.make("opencode"),
++  });
++
++  const quotaSource = (label: string) => ({
++    id: UsageLimitSourceId.make("demo"),
++    kind: "http" as const,
++    label,
++    checkedAt: "2026-09-03T11:59:00.000Z",
++    accounts: [] as UsageLimitSourceAccount[],
++    quotaAccounts: [
++      {
++        id: "demo-account",
++        label: "Team A",
++        providerInstanceId: ProviderInstanceId.make("opencode"),
++        windows: [
++          {
++            id: "demo-weekly",
++            kind: "weekly" as const,
++            label: "Team A · Weekly",
++            usedPercent: 42.5,
++            resetsAt: "2030-01-07T00:00:00Z",
++          },
++        ],
++      },
++    ],
++  });
++
++  it("keeps the environment id so an account can reuse its provider's icon and accent", () => {
++    const source = quotaSource("Demo quota");
++    const presentations = new Map([
++      [
++        EnvironmentId.make("a"),
++        {
++          entry: { target: { label: "Desktop" } },
++          serverConfig: { providers: [opencode], usageLimitSources: [source] },
++        },
++      ],
++    ]);
++
++    const [collected] = collectHttpQuotaSources(presentations);
++
++    expect(collected?.environmentId).toBe(EnvironmentId.make("a"));
++    expect(collected?.key).toBe("a:demo");
++    expect(collected?.quotaAccounts?.[0]?.providerInstanceId).toBe("opencode");
++    expect(collected?.quotaAccounts?.[0]?.windows[0]?.usedPercent).toBe(42.5);
++  });
++
++  it("qualifies the source label only when more than one environment reports", () => {
++    const source = quotaSource("Demo quota");
++    const host = {
++      entry: { target: { label: "Desktop" } },
++      serverConfig: { providers: [opencode], usageLimitSources: [source] },
++    };
++    const single = collectHttpQuotaSources(new Map([[EnvironmentId.make("a"), host]]));
++    expect(single[0]?.label).toBe("Demo quota");
++
++    const remote = {
++      entry: { target: { label: "Laptop" } },
++      serverConfig: { providers: [opencode], usageLimitSources: [source] },
++    };
++    const both = collectHttpQuotaSources(
++      new Map([
++        [EnvironmentId.make("a"), host],
++        [EnvironmentId.make("b"), remote],
++      ]),
++    );
++    expect(both.map((entry) => entry.label)).toEqual([
++      "Desktop · Demo quota",
++      "Laptop · Demo quota",
++    ]);
++  });
++
++  it("ignores a source with no quota accounts instead of rendering an empty section", () => {
++    const source = { ...quotaSource("Empty"), quotaAccounts: [] };
++    const presentations = new Map([
++      [
++        EnvironmentId.make("a"),
++        {
++          entry: { target: { label: "Desktop" } },
++          serverConfig: { providers: [opencode], usageLimitSources: [source] },
++        },
++      ],
++    ]);
++    expect(collectHttpQuotaSources(presentations)).toEqual([]);
++  });
++});
+diff --git a/packages/shared/src/usageLimits.ts b/packages/shared/src/usageLimits.ts
+index f890298d..d4de01c4 100644
+--- a/packages/shared/src/usageLimits.ts
++++ b/packages/shared/src/usageLimits.ts
+@@ -316,6 +316,9 @@ export function collectHttpQuotaSources(presentations: Parameters<typeof collect
+             {
+               ...source,
+               key: `${environmentId}:${source.id}`,
++              // Kept so the renderer can resolve each account's provider instance for
++              // its icon and accent, exactly as a native provider would.
++              environmentId,
+               label:
+                 presentations.size > 1
+                   ? `${presentation.entry.target.label} · ${source.label}`

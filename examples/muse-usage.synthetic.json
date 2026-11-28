@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "allowance": {
+    "observedAtMs": 1893456000000,
+    "tier": "example-tier",
+    "window": {
+      "usedPercent": 21,
+      "windowDurationMins": 300,
+      "resetsAtMs": 1893470400000
+    },
+    "weekly": {
+      "usedPercent": 40,
+      "resetsAtMs": 1893974400000
+    }
+  }
+}

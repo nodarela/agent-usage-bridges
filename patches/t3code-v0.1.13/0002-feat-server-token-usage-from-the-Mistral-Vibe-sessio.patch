@@ -1,0 +1,1133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nodarela <330810062+nodarela@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 01:23:34 -0500
+Subject: [PATCH 2/3] feat(server): token usage from the Mistral Vibe session
+ store
+
+Vibe speaks ACP through the registry driver, so it has no built-in driver to
+hang a usage reader on. This reader walks Vibe's unified session store
+(`$VIBE_HOME/logs/session/unified`), read-only and without credentials.
+
+- Only the result side of a model call is counted; the input echo supplies the
+  call's own timestamp, with the session start as the documented fallback.
+- Cache counters are clamped into input and reasoning into output, and the
+  journal sequence deduplicates replayed lines.
+- Model attribution is session level (last active model): the journal carries
+  no per-call model id.
+- Vibe reports no cost, so records are priced from the rate table or stay
+  unpriced. Subscription budgets are never mixed into these figures.
+
+Co-Authored-By: Mistral Vibe <vibe@mistral.ai>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../provider/Drivers/MistralVibeUsage.test.ts | 585 ++++++++++++++++++
+ .../src/provider/Drivers/MistralVibeUsage.ts  | 362 +++++++++++
+ apps/server/src/usage/UsageService.ts         | 100 ++-
+ 3 files changed, 1024 insertions(+), 23 deletions(-)
+ create mode 100644 apps/server/src/provider/Drivers/MistralVibeUsage.test.ts
+ create mode 100644 apps/server/src/provider/Drivers/MistralVibeUsage.ts
+
+diff --git a/apps/server/src/provider/Drivers/MistralVibeUsage.test.ts b/apps/server/src/provider/Drivers/MistralVibeUsage.test.ts
+new file mode 100644
+index 00000000..415a65f7
+--- /dev/null
++++ b/apps/server/src/provider/Drivers/MistralVibeUsage.test.ts
+@@ -0,0 +1,585 @@
++// @effect-diagnostics nodeBuiltinImport:off
++// The fixtures are real directories and files: the reader's job is to walk Vibe's store on disk.
++// @effect-diagnostics processEnvInEffect:off - one test sets an ambient decoy on purpose.
++import * as NodeFSP from "node:fs/promises";
++import * as NodeOS from "node:os";
++import * as NodePath from "node:path";
++
++import { assert, describe, it } from "@effect/vitest";
++import { ProviderInstanceId } from "@t3tools/contracts";
++import * as DateTime from "effect/DateTime";
++import * as Effect from "effect/Effect";
++
++import {
++  MISTRAL_VIBE_PLACEHOLDER_MODEL,
++  mistralVibeUsageReader,
++  vibeHome,
++  vibeJournalRecords,
++  vibeSessionModel,
++  vibeSessionStartMs,
++  vibeUsageRecord,
++  vibeUsageTotals,
++} from "./MistralVibeUsage.ts";
++
++/** ISO stamp for synthetic meta.json times. */
++const isoAt = (ms: number): string => DateTime.formatIso(DateTime.makeUnsafe(ms));
++
++const START = "2026-12-01T10:00:00.000Z";
++const START_MS = Date.parse(START);
++const RETENTION_CUTOFF_MS = Date.parse("2026-11-01T00:00:00.000Z");
++const MINUTE_MS = 60_000;
++const DAY_MS = 24 * 60 * MINUTE_MS;
++
++const inputEcho = (actionSequence: number, timeMs: unknown, includeUsage = true) => ({
++  command: {
++    action_id: `action-${actionSequence}`,
++    result: includeUsage ? { usage: { input_tokens: 100, output_tokens: 20 } } : {},
++  },
++  determinism: { time_unix_ms: timeMs },
++});
++
++const echoLine = (sequence: number, actionSequence: number, timeMs: unknown, includeUsage = true) =>
++  JSON.stringify({
++    sequence,
++    type: "action_result",
++    payload: { input: inputEcho(actionSequence, timeMs, includeUsage) },
++  });
++
++/** One `action_result` line, with the counters Vibe records under `payload.result.result.usage`. */
++const usageLine = (
++  sequence: number,
++  values: {
++    readonly input?: number;
++    readonly output?: number;
++    readonly reasoning?: number;
++    readonly cached?: number;
++    readonly cacheWrite?: number;
++  },
++  input?: ReturnType<typeof inputEcho>,
++): string =>
++  JSON.stringify({
++    sequence,
++    type: "action_result",
++    payload: {
++      input,
++      result: {
++        action_id: `action-${sequence}`,
++        result: {
++          usage: {
++            input_tokens: values.input ?? 100,
++            output_tokens: values.output ?? 20,
++            total_tokens: (values.input ?? 100) + (values.output ?? 20),
++            reasoning_tokens: values.reasoning ?? 0,
++            cached_input_tokens: values.cached ?? 0,
++            cache_write_tokens: values.cacheWrite ?? 0,
++          },
++        },
++      },
++    },
++  });
++
++const writeSession = (
++  root: string,
++  sessionId: string,
++  input: {
++    readonly meta: Record<string, unknown>;
++    readonly journals: Record<string, string>;
++  },
++) =>
++  Effect.promise(async () => {
++    const sessionDir = NodePath.join(root, "logs", "session", "unified", sessionId);
++    await NodeFSP.mkdir(NodePath.join(sessionDir, "journal"), { recursive: true });
++    await NodeFSP.writeFile(NodePath.join(sessionDir, "meta.json"), JSON.stringify(input.meta));
++    for (const [name, body] of Object.entries(input.journals)) {
++      await NodeFSP.writeFile(NodePath.join(sessionDir, "journal", name), body);
++    }
++    return sessionDir;
++  });
++
++const instanceFor = (home: string) => ({
++  instanceId: ProviderInstanceId.make("mistral"),
++  config: {},
++  environment: { VIBE_HOME: home },
++  configured: false,
++});
++
++/** Runs the reader against a synthetic Vibe home handed over as its instance environment. */
++const scanInstances = (instances: ReadonlyArray<ReturnType<typeof instanceFor>>) =>
++  mistralVibeUsageReader.scan({
++    instances,
++    settings: { providerInstances: {} } as never,
++    windowStartMs: RETENTION_CUTOFF_MS,
++    retentionCutoffMs: RETENTION_CUTOFF_MS,
++    awaitRefresh: false,
++  });
++
++const scan = (home: string) => scanInstances([instanceFor(home)]);
++
++const withTempHome = <A, E, R>(run: (home: string) => Effect.Effect<A, E, R>) =>
++  Effect.acquireUseRelease(
++    Effect.promise(() => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "vibe-usage-"))),
++    run,
++    (home) =>
++      Effect.promise(() => NodeFSP.rm(home, { recursive: true, force: true })).pipe(Effect.ignore),
++  );
++
++describe("Mistral Vibe usage totals", () => {
++  it("treats cache counters as a subset of input and reasoning as a subset of output", () => {
++    const totals = vibeUsageTotals({
++      input_tokens: 1000,
++      output_tokens: 300,
++      total_tokens: 1300,
++      reasoning_tokens: 120,
++      cached_input_tokens: 400,
++      cache_write_tokens: 100,
++    });
++    assert.deepStrictEqual(totals, {
++      uncachedInputTokens: 500,
++      cachedInputTokens: 400,
++      cacheCreationTokens: 100,
++      outputTokens: 300,
++      reasoningTokens: 120,
++    });
++  });
++
++  it("clamps counters that overshoot their parent bucket", () => {
++    const totals = vibeUsageTotals({
++      input_tokens: 100,
++      output_tokens: 10,
++      total_tokens: 110,
++      reasoning_tokens: 900,
++      cached_input_tokens: 90,
++      cache_write_tokens: 90,
++    });
++    assert.deepStrictEqual(totals, {
++      uncachedInputTokens: 0,
++      cachedInputTokens: 90,
++      cacheCreationTokens: 10,
++      outputTokens: 10,
++      reasoningTokens: 10,
++    });
++  });
++
++  it("reads absent or invalid counters as zero instead of failing", () => {
++    const totals = vibeUsageTotals({
++      input_tokens: "120" as unknown,
++      output_tokens: null as unknown,
++      total_tokens: undefined as unknown,
++      reasoning_tokens: Number.NaN as unknown,
++      cached_input_tokens: -5 as unknown,
++      cache_write_tokens: undefined as unknown,
++    });
++    assert.deepStrictEqual(totals, {
++      uncachedInputTokens: 0,
++      cachedInputTokens: 0,
++      cacheCreationTokens: 0,
++      outputTokens: 0,
++      reasoningTokens: 0,
++    });
++  });
++});
++
++describe("Mistral Vibe usage records", () => {
++  const recordFor = (line: unknown, fallbackKey = "journal-1.jsonl:0") =>
++    vibeUsageRecord({
++      line,
++      sessionId: "session-a",
++      model: "mistral-medium-3.5",
++      timestampMs: START_MS,
++      fallbackKey,
++    });
++
++  it("builds a stable dedupe key from the journal sequence", () => {
++    const record = recordFor(JSON.parse(usageLine(7, { input: 10, output: 5 })));
++    assert.ok(record !== null);
++    assert.strictEqual(record.dedupeKey, "session-a:7");
++    assert.strictEqual(record.provider, "mistral");
++    assert.strictEqual(record.model, "mistral-medium-3.5");
++    assert.strictEqual(record.reportedCostUsd, null);
++    assert.strictEqual(record.speed, "standard");
++    assert.strictEqual(record.timestampMs, START_MS);
++  });
++
++  it("falls back to the file and line position when a journal line has no sequence", () => {
++    const record = recordFor({
++      payload: { result: { usage: { input_tokens: 8, output_tokens: 2 } } },
++    });
++    assert.ok(record !== null);
++    assert.strictEqual(record.dedupeKey, "session-a:journal-1.jsonl:0");
++  });
++
++  it("ignores lines without usage and calls that moved no tokens", () => {
++    assert.strictEqual(recordFor({ sequence: 1, payload: { result: {} } }), null);
++    assert.strictEqual(recordFor({ sequence: 1, payload: { result: { status: "ok" } } }), null);
++    assert.strictEqual(
++      recordFor({
++        sequence: 1,
++        payload: { result: { usage: { input_tokens: 0, output_tokens: 0 } } },
++      }),
++      null,
++    );
++  });
++
++  it("accepts the shallower usage shape as well as the observed nested one", () => {
++    const record = recordFor({
++      sequence: 3,
++      payload: { result: { usage: { input_tokens: 4, output_tokens: 6 } } },
++    });
++    assert.ok(record !== null);
++    assert.strictEqual(record.totals.uncachedInputTokens, 4);
++    assert.strictEqual(record.totals.outputTokens, 6);
++  });
++});
++
++describe("Mistral Vibe journal parsing", () => {
++  const parse = (raw: string, seen?: Set<string>) =>
++    vibeJournalRecords({
++      raw,
++      sessionId: "session-a",
++      model: "mistral-medium-3.5",
++      timestampMs: START_MS,
++      fileName: "gen-1.jsonl",
++      inputTimes: new Map(),
++      latestInputMs: START_MS + DAY_MS,
++      ...(seen === undefined ? {} : { seen }),
++    }).map(({ record }) => record);
++
++  it("keeps one record per sequence across rescans and generations", () => {
++    const seen = new Set<string>();
++    const first = parse([usageLine(1, {}), usageLine(2, {})].join("\n"), seen);
++    assert.deepStrictEqual(
++      first.map((record) => record.dedupeKey),
++      ["session-a:1", "session-a:2"],
++    );
++    // A new generation repeats earlier lines before appending its own.
++    const second = parse([usageLine(2, {}), usageLine(3, {})].join("\n"), seen);
++    assert.deepStrictEqual(
++      second.map((record) => record.dedupeKey),
++      ["session-a:3"],
++    );
++  });
++
++  it("skips a half-written tail line without losing the complete ones", () => {
++    const raw = [usageLine(1, {}), '{"sequence":2,"payload":{"result":{"usa'].join("\n");
++    assert.strictEqual(parse(raw).length, 1);
++  });
++
++  it("skips lines that do not mention usage at all", () => {
++    const raw = ['{"sequence":1,"action":"message"}', usageLine(2, {})].join("\n");
++    const records = parse(raw);
++    assert.deepStrictEqual(
++      records.map((record) => record.dedupeKey),
++      ["session-a:2"],
++    );
++  });
++});
++
++describe("Mistral Vibe session metadata", () => {
++  it("resolves the model from the active model, the CLI alias, or a placeholder", () => {
++    assert.strictEqual(
++      vibeSessionModel({ config: { active_model: "mistral-medium-3.5" } }),
++      "mistral-medium-3.5",
++    );
++    assert.strictEqual(
++      vibeSessionModel({ config: { model_name: "mistral-vibe-cli-latest" } }),
++      "mistral-vibe-cli-latest",
++    );
++    assert.strictEqual(vibeSessionModel({ config: {} }), MISTRAL_VIBE_PLACEHOLDER_MODEL);
++    assert.strictEqual(vibeSessionModel(null), MISTRAL_VIBE_PLACEHOLDER_MODEL);
++  });
++
++  it("takes the session start, then the end time, then the directory mtime", () => {
++    assert.strictEqual(vibeSessionStartMs({ start_time: START }, 1), START_MS);
++    assert.strictEqual(
++      vibeSessionStartMs({ start_time: "not-a-date", end_time: START }, 1),
++      START_MS,
++    );
++    assert.strictEqual(vibeSessionStartMs({}, 42), 42);
++    assert.strictEqual(vibeSessionStartMs({}, null), null);
++  });
++
++  it("keeps VIBE_HOME and falls back to the user home", () => {
++    assert.strictEqual(vibeHome({ VIBE_HOME: " E:\\sandbox\\vibe " }), "E:\\sandbox\\vibe");
++    assert.strictEqual(
++      vibeHome({ USERPROFILE: "C:\\Users\\example" }),
++      NodePath.join("C:\\Users\\example", ".vibe"),
++    );
++    assert.strictEqual(
++      vibeHome({ HOME: "/home/example" }),
++      NodePath.join("/home/example", ".vibe"),
++    );
++  });
++});
++
++describe("Mistral Vibe store scan", () => {
++  it.effect("reports one ok source holding each session's journal records", () =>
++    withTempHome((home) =>
++      Effect.gen(function* () {
++        const main = yield* writeSession(home, "session-main", {
++          meta: {
++            session_id: "session-main",
++            start_time: START,
++            config: { active_model: "mistral-medium-3.5" },
++          },
++          journals: {
++            "0001.jsonl": [usageLine(1, { input: 10, output: 5 }), usageLine(2, {})].join("\n"),
++          },
++        });
++        yield* writeSession(home, "session-sub", {
++          meta: {
++            session_id: "session-sub",
++            parent_session_id: "session-main",
++            start_time: START,
++            config: { active_model: "mistral-small-3.2" },
++          },
++          journals: { "0001.jsonl": usageLine(1, { input: 3, output: 1 }) },
++        });
++
++        const scans = yield* scan(home);
++        assert.strictEqual(scans.length, 1);
++        assert.strictEqual(scans[0]?.status, "ok");
++        const files = scans[0]?.files ?? [];
++        assert.strictEqual(files.length, 2);
++        const records = files.flatMap((file) => file.records);
++        assert.deepStrictEqual(
++          records.map((record) => record.sessionId).toSorted(),
++          // A subagent session counts as its own session, never merged into its parent.
++          ["session-main", "session-main", "session-sub"],
++        );
++        assert.deepStrictEqual(records.map((record) => record.model).toSorted(), [
++          "mistral-medium-3.5",
++          "mistral-medium-3.5",
++          "mistral-small-3.2",
++        ]);
++        assert.ok(
++          files.every((file) => file.path.startsWith(main.slice(0, main.indexOf("session-main")))),
++        );
++        // These journals have no matching input timestamps.
++        assert.ok(records.every((record) => record.timestampMs === START_MS));
++      }),
++    ),
++  );
++
++  it.effect("dates each usage result from its input echo and counts the result once", () =>
++    withTempHome((home) =>
++      Effect.gen(function* () {
++        const firstTime = START_MS + MINUTE_MS;
++        const secondTime = START_MS + DAY_MS;
++        yield* writeSession(home, "session-main", {
++          meta: {
++            session_id: "session-main",
++            start_time: START,
++            end_time: isoAt(secondTime),
++            config: {
++              active_model: "mistral-medium-3.5",
++              model_name: MISTRAL_VIBE_PLACEHOLDER_MODEL,
++            },
++          },
++          journals: {
++            "0001.jsonl": [
++              usageLine(1, {}),
++              usageLine(2, {}, inputEcho(1, firstTime)),
++              echoLine(3, 2, secondTime),
++            ].join("\n"),
++          },
++        });
++
++        const scans = yield* scan(home);
++        const records = (scans[0]?.files ?? []).flatMap((file) => file.records);
++        assert.deepStrictEqual(
++          records.map((record) => [
++            record.timestampMs,
++            record.model,
++            record.totals.uncachedInputTokens,
++          ]),
++          [
++            [firstTime, "mistral-medium-3.5", 100],
++            [secondTime, "mistral-medium-3.5", 100],
++          ],
++        );
++      }),
++    ),
++  );
++
++  it.effect("finds an input echo in a later generation and deduplicates replayed results", () =>
++    withTempHome((home) =>
++      Effect.gen(function* () {
++        const laterMtime = START_MS + 2 * DAY_MS;
++        const recordTime = laterMtime + DAY_MS;
++        const sessionDir = yield* writeSession(home, "session-main", {
++          meta: { start_time: START, end_time: START },
++          journals: {
++            "0001.jsonl": usageLine(1, {}),
++            "0002.jsonl": [usageLine(1, {}), echoLine(2, 1, recordTime, false)].join("\n"),
++          },
++        });
++        const start = START_MS / 1000;
++        const later = laterMtime / 1000;
++        yield* Effect.promise(() =>
++          NodeFSP.utimes(NodePath.join(sessionDir, "journal", "0001.jsonl"), start, start),
++        );
++        yield* Effect.promise(() =>
++          NodeFSP.utimes(NodePath.join(sessionDir, "journal", "0002.jsonl"), later, later),
++        );
++
++        const scans = yield* scan(home);
++        const files = scans[0]?.files ?? [];
++        assert.deepStrictEqual(
++          files.map((file) => NodePath.basename(file.path)),
++          ["0001.jsonl"],
++        );
++        assert.deepStrictEqual(
++          files.flatMap((file) =>
++            file.records.map((record) => [record.dedupeKey, record.timestampMs]),
++          ),
++          [["session-main:1", recordTime]],
++        );
++      }),
++    ),
++  );
++
++  it.effect("uses the session start for invalid or out-of-range input timestamps", () =>
++    withTempHome((home) =>
++      Effect.gen(function* () {
++        const endMs = START_MS + MINUTE_MS;
++        const invalidTimes = [
++          null,
++          String(START_MS),
++          START_MS + 0.5,
++          START_MS - 5 * MINUTE_MS - 1,
++          endMs + DAY_MS + 1,
++        ];
++        const sessionDir = yield* writeSession(home, "session-main", {
++          meta: { start_time: START, end_time: isoAt(endMs) },
++          journals: {
++            "0001.jsonl": invalidTimes
++              .flatMap((time, index) => {
++                const sequence = index * 2 + 1;
++                return [usageLine(sequence, {}), echoLine(sequence + 1, sequence, time)];
++              })
++              .join("\n"),
++          },
++        });
++        const mtime = START_MS / 1000;
++        yield* Effect.promise(() =>
++          NodeFSP.utimes(NodePath.join(sessionDir, "journal", "0001.jsonl"), mtime, mtime),
++        );
++
++        const scans = yield* scan(home);
++        const records = (scans[0]?.files ?? []).flatMap((file) => file.records);
++        assert.deepStrictEqual(
++          records.map((record) => record.timestampMs),
++          invalidTimes.map(() => START_MS),
++        );
++      }),
++    ),
++  );
++
++  it.effect("reports a missing source when sessions recorded no usage", () =>
++    withTempHome((home) =>
++      Effect.gen(function* () {
++        yield* writeSession(home, "session-empty", {
++          meta: { session_id: "session-empty", start_time: START, config: {} },
++          journals: { "0001.jsonl": '{"sequence":1,"action":"message"}' },
++        });
++
++        const scans = yield* scan(home);
++        assert.strictEqual(scans[0]?.status, "missing");
++        assert.deepStrictEqual(scans[0]?.files, []);
++        assert.match(String(scans[0]?.message), /No Mistral Vibe session/);
++      }),
++    ),
++  );
++
++  it.effect("reports a failed source, not an exception, when the store is unreadable", () =>
++    Effect.gen(function* () {
++      const missing = NodePath.join(NodeOS.tmpdir(), "vibe-usage-does-not-exist");
++      const scans = yield* scan(missing);
++      assert.strictEqual(scans[0]?.status, "failed");
++      assert.strictEqual(scans[0]?.files, null);
++      assert.match(String(scans[0]?.message), /Could not read/);
++    }),
++  );
++
++  it.effect("reads the root from the instance environment, never from ambient process.env", () =>
++    withTempHome((home) =>
++      Effect.gen(function* () {
++        yield* writeSession(home, "session-main", {
++          meta: {
++            session_id: "session-main",
++            start_time: START,
++            config: { active_model: "mistral-medium-3.5" },
++          },
++          journals: { "0001.jsonl": usageLine(1, {}) },
++        });
++
++        // An ambient VIBE_HOME pointing elsewhere must not redirect the reader: a leaked
++        // process.env read is what let this reader walk a developer's real store in another suite.
++        const previous = process.env.VIBE_HOME;
++        process.env.VIBE_HOME = NodePath.join(NodeOS.tmpdir(), "vibe-usage-ambient-decoy");
++        const scans = yield* scan(home).pipe(
++          Effect.ensuring(
++            Effect.sync(() => {
++              if (previous === undefined) delete process.env.VIBE_HOME;
++              else process.env.VIBE_HOME = previous;
++            }),
++          ),
++        );
++        assert.strictEqual(scans[0]?.status, "ok");
++      }),
++    ),
++  );
++
++  it.effect("reports the source as unknown when the host hands over no instance", () =>
++    Effect.gen(function* () {
++      const scans = yield* scanInstances([]);
++      assert.strictEqual(scans[0]?.status, "missing");
++      assert.match(String(scans[0]?.message), /No Mistral Vibe home/);
++    }),
++  );
++
++  it.effect("drops sessions that ended before the retention cutoff", () =>
++    withTempHome((home) =>
++      Effect.gen(function* () {
++        yield* writeSession(home, "session-old", {
++          meta: {
++            session_id: "session-old",
++            start_time: "2026-01-02T10:00:00.000Z",
++            end_time: "2026-01-02T11:00:00.000Z",
++            config: { active_model: "mistral-medium-3.5" },
++          },
++          journals: { "0001.jsonl": usageLine(1, {}) },
++        });
++
++        const scans = yield* scan(home);
++        assert.strictEqual(scans[0]?.status, "missing");
++        assert.deepStrictEqual(scans[0]?.files, []);
++      }),
++    ),
++  );
++
++  it.effect("retains sessions with a usage record after the cutoff even if meta ends earlier", () =>
++    withTempHome((home) =>
++      Effect.gen(function* () {
++        const recordTime = RETENTION_CUTOFF_MS + MINUTE_MS;
++        yield* writeSession(home, "session-main", {
++          meta: {
++            start_time: isoAt(RETENTION_CUTOFF_MS - 60 * MINUTE_MS),
++            end_time: isoAt(RETENTION_CUTOFF_MS - MINUTE_MS),
++          },
++          journals: {
++            "0001.jsonl": [usageLine(1, {}), echoLine(2, 1, recordTime)].join("\n"),
++          },
++        });
++
++        const scans = yield* scan(home);
++        assert.strictEqual(scans[0]?.status, "ok");
++        const records = (scans[0]?.files ?? []).flatMap((file) => file.records);
++        assert.deepStrictEqual(
++          records.map((record) => record.timestampMs),
++          [recordTime],
++        );
++      }),
++    ),
++  );
++});
+diff --git a/apps/server/src/provider/Drivers/MistralVibeUsage.ts b/apps/server/src/provider/Drivers/MistralVibeUsage.ts
+new file mode 100644
+index 00000000..5170894c
+--- /dev/null
++++ b/apps/server/src/provider/Drivers/MistralVibeUsage.ts
+@@ -0,0 +1,362 @@
++// @effect-diagnostics nodeBuiltinImport:off
++// Vibe's unified store is a directory tree of small JSON files; node:fs avoids a dependency.
++import * as NodeFSP from "node:fs/promises";
++import * as Effect from "effect/Effect";
++import * as NodePath from "node:path";
++
++import type { UsageTokenTotals } from "@t3tools/contracts";
++import {
++  tokenCount,
++  totalTokens,
++  type ProviderUsageReader,
++  type ProviderUsageScan,
++  type UsageRecord,
++} from "@t3tools/provider-core/server/usage";
++
++/**
++ * Read-only reader of Vibe's session store (`<home>/logs/session/unified/<id>/`). Registered on
++ * its own because T3 has no built-in Vibe driver. Model attribution is per session (last active
++ * model) and a call without a valid timestamp falls back to the session start.
++ */
++export const MISTRAL_VIBE_PLACEHOLDER_MODEL = "mistral-vibe-cli-latest";
++
++const MINUTE_MS = 60_000;
++const DAY_MS = 24 * 60 * MINUTE_MS;
++
++export interface VibeUsageCounters {
++  readonly input_tokens: unknown;
++  readonly output_tokens: unknown;
++  readonly total_tokens: unknown;
++  readonly reasoning_tokens: unknown;
++  readonly cached_input_tokens: unknown;
++  readonly cache_write_tokens: unknown;
++}
++
++const isObject = (value: unknown): value is Record<string, unknown> =>
++  typeof value === "object" && value !== null && !Array.isArray(value);
++
++const stringField = (value: unknown): string | null =>
++  typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
++
++const numberField = (value: unknown): number | null =>
++  typeof value === "number" && Number.isFinite(value) ? value : null;
++
++/**
++ * Vibe's counters overlap: cache counters are subsets of input, reasoning is a subset of output.
++ * Clamping keeps `totalTokens` from double counting while staying monotonic.
++ */
++export function vibeUsageTotals(usage: VibeUsageCounters): UsageTokenTotals {
++  const input = tokenCount(usage.input_tokens);
++  const cachedInputTokens = Math.min(input, tokenCount(usage.cached_input_tokens));
++  const cacheCreationTokens = Math.min(
++    input - cachedInputTokens,
++    tokenCount(usage.cache_write_tokens),
++  );
++  const outputTokens = tokenCount(usage.output_tokens);
++  return {
++    uncachedInputTokens: input - cachedInputTokens - cacheCreationTokens,
++    cachedInputTokens,
++    cacheCreationTokens,
++    outputTokens,
++    reasoningTokens: Math.min(outputTokens, tokenCount(usage.reasoning_tokens)),
++  };
++}
++
++/** Session-level model label, preferring the last active model. */
++export function vibeSessionModel(meta: unknown): string {
++  if (!isObject(meta) || !isObject(meta.config)) return MISTRAL_VIBE_PLACEHOLDER_MODEL;
++  return (
++    stringField(meta.config.active_model) ??
++    stringField(meta.config.model_name) ??
++    MISTRAL_VIBE_PLACEHOLDER_MODEL
++  );
++}
++
++/** Session start from meta.json; end time and file mtime are the fallbacks. */
++export function vibeSessionStartMs(meta: unknown, fallbackMs: number | null): number | null {
++  if (isObject(meta)) {
++    for (const key of ["start_time", "end_time"]) {
++      const value = stringField(meta[key]);
++      if (value === null) continue;
++      const parsed = Date.parse(value);
++      if (!Number.isNaN(parsed)) return parsed;
++    }
++  }
++  return fallbackMs;
++}
++
++function usageOf(record: unknown): VibeUsageCounters | null {
++  if (!isObject(record) || !isObject(record.payload)) return null;
++  const payload = record.payload;
++  if (!isObject(payload.result)) return null;
++  const result = payload.result;
++  // Observed shape: payload.result.result.usage. Accept the shallower one too.
++  const holder = isObject(result.result) ? result.result : result;
++  if (!isObject(holder.usage)) return null;
++  const usage = holder.usage;
++  return {
++    input_tokens: usage.input_tokens,
++    output_tokens: usage.output_tokens,
++    total_tokens: usage.total_tokens,
++    reasoning_tokens: usage.reasoning_tokens,
++    cached_input_tokens: usage.cached_input_tokens,
++    cache_write_tokens: usage.cache_write_tokens,
++  };
++}
++
++/**
++ * One journal line as usage, or null. `sequence` is the journal record's own counter, which makes
++ * the dedupe key stable across rescans and across replays of the same session.
++ */
++export function vibeUsageRecord(input: {
++  readonly line: unknown;
++  readonly sessionId: string;
++  readonly model: string;
++  readonly timestampMs: number;
++  readonly fallbackKey: string;
++}): UsageRecord | null {
++  const usage = usageOf(input.line);
++  if (usage === null) return null;
++  const totals = vibeUsageTotals(usage);
++  if (totalTokens(totals) === 0) return null;
++  const sequence = isObject(input.line) ? numberField(input.line.sequence) : null;
++  return {
++    provider: "mistral",
++    timestampMs: input.timestampMs,
++    model: input.model,
++    sessionId: input.sessionId,
++    totals,
++    reportedCostUsd: null,
++    speed: "standard",
++    dedupeKey:
++      sequence === null
++        ? `${input.sessionId}:${input.fallbackKey}`
++        : `${input.sessionId}:${sequence}`,
++  };
++}
++
++interface VibeJournalUsage {
++  readonly record: UsageRecord;
++  readonly actionId: string | null;
++}
++
++/** Collects input timestamps and keeps one usage result per journal sequence. */
++export function vibeJournalRecords(input: {
++  readonly raw: string;
++  readonly sessionId: string;
++  readonly model: string;
++  readonly timestampMs: number;
++  readonly fileName: string;
++  readonly inputTimes: Map<string, number>;
++  readonly latestInputMs: number;
++  readonly seen?: Set<string>;
++}): readonly VibeJournalUsage[] {
++  const seen = input.seen ?? new Set<string>();
++  const records: VibeJournalUsage[] = [];
++  const earliestInputMs = input.timestampMs - 5 * MINUTE_MS;
++  const lines = input.raw.split("\n");
++  for (const [index, line] of lines.entries()) {
++    if (!line.includes('"usage"') && !line.includes('"time_unix_ms"')) continue;
++    let parsed: unknown;
++    try {
++      parsed = JSON.parse(line);
++    } catch {
++      // A half-written tail line is reread on the next scan.
++      continue;
++    }
++    if (!isObject(parsed) || !isObject(parsed.payload)) continue;
++    const echo = parsed.payload.input;
++    if (isObject(echo) && isObject(echo.command) && isObject(echo.determinism)) {
++      const actionId = stringField(echo.command.action_id);
++      const timeMs = numberField(echo.determinism.time_unix_ms);
++      if (
++        actionId !== null &&
++        timeMs !== null &&
++        Number.isInteger(timeMs) &&
++        timeMs >= earliestInputMs &&
++        timeMs <= input.latestInputMs &&
++        !input.inputTimes.has(actionId)
++      ) {
++        input.inputTimes.set(actionId, timeMs);
++      }
++    }
++
++    const record = vibeUsageRecord({
++      line: parsed,
++      sessionId: input.sessionId,
++      model: input.model,
++      timestampMs: input.timestampMs,
++      fallbackKey: `${input.fileName}:${index}`,
++    });
++    if (record === null) continue;
++    const key = record.dedupeKey;
++    if (key !== null) {
++      if (seen.has(key)) continue;
++      seen.add(key);
++    }
++    const result = parsed.payload.result;
++    records.push({ record, actionId: isObject(result) ? stringField(result.action_id) : null });
++  }
++  return records;
++}
++
++export function vibeHome(environment: Record<string, string | undefined>): string {
++  const configured = environment["VIBE_HOME"]?.trim();
++  const home = environment["USERPROFILE"]?.trim() || environment["HOME"]?.trim() || "";
++  if (configured) return configured;
++  return NodePath.join(home, ".vibe");
++}
++
++async function readJson(path: string): Promise<unknown> {
++  try {
++    return JSON.parse(await NodeFSP.readFile(path, "utf8"));
++  } catch {
++    return null;
++  }
++}
++
++async function journalFiles(sessionDir: string): Promise<readonly string[]> {
++  const dir = NodePath.join(sessionDir, "journal");
++  try {
++    const names = await NodeFSP.readdir(dir);
++    return names
++      .filter((name) => name.endsWith(".jsonl"))
++      .toSorted()
++      .map((name) => NodePath.join(dir, name));
++  } catch {
++    return [];
++  }
++}
++
++export interface VibeSessionScan {
++  readonly sessionId: string;
++  readonly files: ReadonlyArray<{
++    readonly path: string;
++    readonly records: readonly UsageRecord[];
++  }>;
++}
++
++/** One session directory: meta plus every journal file, deduped by journal sequence. */
++async function readVibeSession(
++  sessionDir: string,
++  options: { readonly retentionCutoffMs: number },
++): Promise<VibeSessionScan | null> {
++  const meta = await readJson(NodePath.join(sessionDir, "meta.json"));
++  const sessionId =
++    stringField(isObject(meta) ? meta.session_id : null) ?? NodePath.basename(sessionDir);
++  let fallbackMs: number | null = null;
++  try {
++    fallbackMs = (await NodeFSP.stat(sessionDir)).mtimeMs;
++  } catch {
++    fallbackMs = null;
++  }
++  const timestampMs = vibeSessionStartMs(meta, fallbackMs);
++  if (timestampMs === null) return null;
++  const parsedEndMs = Date.parse((isObject(meta) && stringField(meta.end_time)) || "");
++  const endMs = numberField(parsedEndMs) ?? -Infinity;
++
++  const model = vibeSessionModel(meta);
++  const seen = new Set<string>();
++  const inputTimes = new Map<string, number>();
++  const journalUsage: Array<{ path: string; records: readonly VibeJournalUsage[] }> = [];
++  for (const path of await journalFiles(sessionDir)) {
++    const [raw, stat] = await Promise.all([
++      NodeFSP.readFile(path, "utf8").catch(() => null),
++      NodeFSP.stat(path).catch(() => null),
++    ]);
++    if (raw === null) continue;
++    const records = vibeJournalRecords({
++      raw,
++      sessionId,
++      model,
++      timestampMs,
++      fileName: NodePath.basename(path),
++      inputTimes,
++      latestInputMs: Math.max(endMs, stat?.mtimeMs ?? -Infinity) + DAY_MS,
++      seen,
++    });
++    if (records.length > 0) journalUsage.push({ path, records });
++  }
++
++  // An action's input echo may be written after its result, even in a later generation.
++  let lastTouched = Math.max(timestampMs, endMs);
++  const files = journalUsage.map(({ path, records }) => ({
++    path,
++    records: records.map(({ record, actionId }) => {
++      const timeMs = actionId === null ? undefined : inputTimes.get(actionId);
++      if (timeMs === undefined) return record;
++      lastTouched = Math.max(lastTouched, timeMs);
++      return { ...record, timestampMs: timeMs };
++    }),
++  }));
++  return lastTouched < options.retentionCutoffMs ? null : { sessionId, files };
++}
++
++/** Reads the whole store; never throws, an unreadable store is a status. */
++async function scanVibeStore(input: {
++  readonly retentionCutoffMs: number;
++  readonly environment: Record<string, string | undefined>;
++}): Promise<ReadonlyArray<ProviderUsageScan>> {
++  const home = vibeHome(input.environment);
++  const root = NodePath.join(home, "logs", "session", "unified");
++  try {
++    const entries = await NodeFSP.readdir(root, { withFileTypes: true });
++    const sessions = entries
++      .filter((entry) => entry.isDirectory())
++      .map((entry) => NodePath.join(root, entry.name))
++      .toSorted();
++    const scans = await Promise.all(
++      sessions.map((session) =>
++        readVibeSession(session, { retentionCutoffMs: input.retentionCutoffMs }),
++      ),
++    );
++    const files = scans.flatMap((scan) => (scan === null ? [] : [...scan.files]));
++    return [
++      files.length === 0
++        ? {
++            dir: root,
++            status: "missing" as const,
++            message: "No Mistral Vibe session recorded token usage in the window.",
++            files: [],
++          }
++        : { dir: root, status: "ok" as const, files },
++    ];
++  } catch {
++    return [
++      {
++        dir: root,
++        status: "failed" as const,
++        message: "Could not read the Mistral Vibe session store.",
++        files: null,
++      },
++    ];
++  }
++}
++
++/**
++ * Registered without a driver: Vibe is reached through the ACP registry, so this reader resolves
++ * its own root from the environment and reports the store as a single source. It reads no
++ * credentials and writes nothing.
++ */
++// `satisfies` keeps the scan shape visible to callers while still checking the reader contract.
++export const mistralVibeUsageReader = {
++  kind: "scan",
++  provider: "mistral",
++  // The home comes from the instance environment, never from ambient process.env: the store is
++  // then the same one the host would run Vibe with, and tests stay hermetic.
++  scan: ({ instances, retentionCutoffMs }) =>
++    Effect.promise(async () => {
++      const environment = instances[0]?.environment;
++      if (environment === undefined) {
++        return [
++          {
++            dir: "",
++            status: "missing" as const,
++            message: "No Mistral Vibe home is configured for this host.",
++            files: [],
++          },
++        ];
++      }
++      return scanVibeStore({ retentionCutoffMs, environment });
++    }),
++} satisfies ProviderUsageReader<Record<string, never>, never>;
+diff --git a/apps/server/src/usage/UsageService.ts b/apps/server/src/usage/UsageService.ts
+index 3ff20042..47e23cff 100644
+--- a/apps/server/src/usage/UsageService.ts
++++ b/apps/server/src/usage/UsageService.ts
+@@ -32,10 +32,13 @@ import { formatMalformedUsageWarning } from "@t3tools/shared/usageFormat";
+ import * as ServerConfig from "../config.ts";
+ import * as ServerSettings from "../serverSettings.ts";
+ import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider/builtInDrivers.ts";
++import { mistralVibeUsageReader } from "../provider/Drivers/MistralVibeUsage.ts";
+ import type { ProviderDriver } from "@t3tools/provider-core/server/driver";
+ import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
+ import type {
+   ProviderUsageInstance,
++  ProviderUsageReader,
++  ProviderUsageScan,
+   TranscriptUsageFormat,
+   UsageRecord,
+ } from "@t3tools/provider-core/server/usage";
+@@ -94,6 +97,16 @@ const scanReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
+   driver.usage?.kind === "scan" ? [{ driver, reader: driver.usage }] : [],
+ );
+ 
++/**
++ * Usage-only readers for providers T3 does not drive itself. Mistral Vibe speaks ACP through
++ * the registry driver, so it has no built-in driver to attach a reader to: its reader resolves its
++ * own root (VIBE_HOME or ~/.vibe) and needs neither a provider instance nor any service.
++ * Read-only, no credentials.
++ */
++const EXTRA_SCAN_READERS: ReadonlyArray<ProviderUsageReader<Record<string, never>, never>> = [
++  mistralVibeUsageReader,
++];
++
+ const providerRateModels = new Map(
+   BUILT_IN_USAGE_DRIVERS.flatMap(({ usage }) =>
+     usage?.rateModel === undefined ? [] : [[usage.provider, usage.rateModel] as const],
+@@ -779,6 +792,30 @@ export const make = Effect.gen(function* () {
+     } satisfies ScannedDir;
+   });
+ 
++  // Shared by driver readers and by the extra readers that have no driver of their own.
++  const scanSourcesIntoDirs = (
++    provider: UsageProviderKind,
++    sources: ReadonlyArray<ProviderUsageScan>,
++  ): Effect.Effect<ReadonlyArray<ScannedDir>> =>
++    Effect.forEach(sources, ({ volumeId, ...source }) =>
++      Effect.map(
++        // A reader's own volumeId names a remote account, not a local directory.
++        volumeId === undefined
++          ? Effect.all([
++              Effect.promise(() => readDirectoryVolumeId(source.dir)),
++              physicalSourceId(source.dir),
++            ])
++          : Effect.succeed<[string, string | undefined]>([volumeId, undefined]),
++        ([resolved, sourceId]): ScannedDir => ({
++          ...source,
++          files: source.files?.map((file) => ({ ...file, malformedRecords: [] })) ?? null,
++          provider,
++          volumeId: resolved,
++          ...(sourceId === undefined ? {} : { physicalSourceId: sourceId }),
++        }),
++      ),
++    );
++
+   const collectDirs = Effect.fn("UsageService.collectDirs")(function* (
+     { dirs, pending }: Effect.Success<ReturnType<typeof resolveTranscriptDirs>>,
+     windowStartMs: number,
+@@ -794,37 +831,54 @@ export const make = Effect.gen(function* () {
+           Effect.flatMap((instances) =>
+             reader.scan({ instances, settings, windowStartMs, retentionCutoffMs, awaitRefresh }),
+           ),
+-          Effect.flatMap((sources) =>
+-            Effect.forEach(sources, ({ volumeId, ...source }) =>
+-              Effect.map(
+-                // A reader's own volumeId names a remote account, not a local directory.
+-                volumeId === undefined
+-                  ? Effect.all([
+-                      Effect.promise(() => readDirectoryVolumeId(source.dir)),
+-                      physicalSourceId(source.dir),
+-                    ])
+-                  : Effect.succeed<[string, string | undefined]>([volumeId, undefined]),
+-                ([resolved, sourceId]): ScannedDir => ({
+-                  ...source,
+-                  files: source.files?.map((file) => ({ ...file, malformedRecords: [] })) ?? null,
+-                  provider: reader.provider,
+-                  volumeId: resolved,
+-                  ...(sourceId === undefined ? {} : { physicalSourceId: sourceId }),
+-                }),
+-              ),
+-            ),
+-          ),
++          Effect.flatMap((sources) => scanSourcesIntoDirs(reader.provider, sources)),
+           Effect.provideContext(readerContext),
+         ),
+       { concurrency: "unbounded" },
+     );
+ 
++    // Extra readers keep their own requirements channel, so they stay out of the driver union.
++    // They get one unconfigured instance carrying the host environment, which is how they find
++    // their store without reading ambient process.env.
++    const extraScans = Effect.forEach(
++      EXTRA_SCAN_READERS,
++      (reader) =>
++        reader.kind !== "scan"
++          ? Effect.succeed<ReadonlyArray<ScannedDir>>([])
++          : reader
++              .scan({
++                instances: [
++                  {
++                    instanceId: ProviderInstanceId.make(reader.provider),
++                    config: {},
++                    environment: hostEnvironment,
++                    configured: false,
++                  },
++                ],
++                settings,
++                windowStartMs,
++                retentionCutoffMs,
++                awaitRefresh,
++              })
++              .pipe(Effect.flatMap((sources) => scanSourcesIntoDirs(reader.provider, sources))),
++      { concurrency: "unbounded" },
++    );
++
+     // Scan independent sources together, directories sequentially to bound open files; keep order, since the first copy decides a duplicate's bucket.
+-    const [transcripts, scanDirs] = yield* Effect.all(
+-      [Effect.forEach(dirs, (dir) => scanTranscriptDir(dir, windowStartMs, fromMemory)), scans],
++    const [transcripts, scanDirs, extraDirs] = yield* Effect.all(
++      [
++        Effect.forEach(dirs, (dir) => scanTranscriptDir(dir, windowStartMs, fromMemory)),
++        scans,
++        extraScans,
++      ],
+       { concurrency: "unbounded" },
+     );
+-    const scanned: readonly ScannedDir[] = [...transcripts, ...pending, ...scanDirs.flat()];
++    const scanned: readonly ScannedDir[] = [
++      ...transcripts,
++      ...pending,
++      ...scanDirs.flat(),
++      ...extraDirs.flat(),
++    ];
+     return scanned;
+   });
+ 

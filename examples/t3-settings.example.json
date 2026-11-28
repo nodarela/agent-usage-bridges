@@ -1,0 +1,11 @@
+{
+  "usageLimitSources": {
+    "mistral-quota": {
+      "kind": "http",
+      "label": "Mistral Vibe",
+      "url": "http://127.0.0.1:8790/usage",
+      "managementKey": "",
+      "enabled": true
+    }
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "accounts": [
+    {
+      "id": "vibe-code",
+      "label": "Vibe Code",
+      "provider": "mistral",
+      "windows": [
+        {
+          "id": "vibe-monthly",
+          "kind": "monthly",
+          "usedPercent": 42.5,
+          "label": "85.00 EUR of 200.00 EUR · 115.00 EUR left · derived from % · PAYG off",
+          "resetsAt": "2030-01-01T00:00:00Z"
+        }
+      ],
+      "providerInstanceId": "acpRegistry_mistral_vibe"
+    },
+    {
+      "id": "api-studio",
+      "label": "API / Studio",
+      "provider": "mistral",
+      "windows": [
+        {
+          "id": "api-monthly",
+          "kind": "monthly",
+          "usedPercent": 10.0,
+          "label": "4.00 EUR of 40.00 EUR · 36.00 EUR left · derived from %",
+          "resetsAt": "2030-01-01T00:00:00Z"
+        }
+      ]
+    }
+  ]
+}

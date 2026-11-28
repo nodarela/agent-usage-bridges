@@ -1,0 +1,15 @@
+{
+  "vibe_budget": {
+    "initial_budget": 200.0,
+    "usage_percentage": 42.5,
+    "currency": "EUR",
+    "payg_enabled": false,
+    "reset_at": "2030-01-01T00:00:00Z"
+  },
+  "api_budget": {
+    "initial_budget": 40.0,
+    "usage_percentage": 10.0,
+    "currency": "EUR",
+    "reset_at": "2030-01-01T00:00:00Z"
+  }
+}

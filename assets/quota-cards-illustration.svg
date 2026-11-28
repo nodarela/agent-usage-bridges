@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" width="960" height="300" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<title>Illustration of two quota cards with synthetic data</title>
+<defs><pattern id="hatch" width="7" height="7" patternTransform="rotate(45)" patternUnits="userSpaceOnUse"><rect width="2" height="7" fill="#E8B04B" opacity="0.25"/></pattern></defs>
+<rect width="960" height="300" rx="14" fill="#0B0A09"/>
+<circle cx="34" cy="34" r="4" fill="#E8B04B"/><text x="48" y="39" fill="#F4ECDD" font-size="15" font-weight="600">Mistral Vibe</text>
+<text x="936" y="39" fill="#F4ECDD" opacity="0.55" font-size="13" text-anchor="end">Updated just now</text>
+<g transform="translate(24 56)">
+<rect width="912" height="100" rx="9" fill="none" stroke="#F4ECDD" stroke-opacity="0.14"/>
+<text x="14" y="25" fill="#F4ECDD" font-size="14" font-weight="600">Vibe Code</text>
+<text x="14" y="62" fill="#F4ECDD" font-size="30" font-weight="600">58%</text><text x="82" y="62" fill="#F4ECDD" opacity="0.6" font-size="14">left</text>
+<rect x="200" y="32" width="698" height="32" rx="6" fill="url(#hatch)"/><rect x="200" y="32" width="405" height="32" rx="6" fill="#E8B04B" opacity="0.45"/>
+<text x="888" y="53" fill="#F4ECDD" font-size="12" text-anchor="end">resets in 12d</text>
+<text x="14" y="88" fill="#F4ECDD" opacity="0.6" font-size="12">Monthly budget · €85.00 of €200.00 · €115.00 left (derived from %) · PAYG off</text>
+</g>
+<g transform="translate(24 168)">
+<rect width="912" height="100" rx="9" fill="none" stroke="#F4ECDD" stroke-opacity="0.14"/>
+<text x="14" y="25" fill="#F4ECDD" font-size="14" font-weight="600">API / Studio</text>
+<text x="14" y="62" fill="#F4ECDD" font-size="30" font-weight="600">90%</text><text x="82" y="62" fill="#F4ECDD" opacity="0.6" font-size="14">left</text>
+<rect x="200" y="32" width="698" height="32" rx="6" fill="url(#hatch)"/><rect x="200" y="32" width="628" height="32" rx="6" fill="#C47A3D" opacity="0.55"/>
+<text x="888" y="53" fill="#F4ECDD" font-size="12" text-anchor="end">resets in 12d</text>
+<text x="14" y="88" fill="#F4ECDD" opacity="0.6" font-size="12">Monthly budget · €4.00 of €40.00 · €36.00 left (derived from %)</text>
+</g>
+<text x="936" y="291" fill="#F4ECDD" opacity="0.45" font-size="11" text-anchor="end">Illustration with synthetic data, not a screenshot</text>
+</svg>

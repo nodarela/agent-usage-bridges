@@ -4,14 +4,11 @@
 
 <h1 align="center">Agent Usage Bridges</h1>
 
-<p align="center">See what your coding agents have left, without guessing.</p>
+<p align="center">Remaining quota, tokens and cost for Mistral Vibe, Antigravity and Muse Code, inside T3 Code.</p>
 
-> **Unofficial.** This project is not affiliated with, endorsed by, or maintained by T3 Tools Inc.,
-> Mistral AI, Google or Meta. Product names are used only to say what each piece works with.
->
-> **Use at your own responsibility.** This project operates through documented provider interfaces
-> — the official CLI where one exists — and is intended as a local visibility layer. It does not
-> bypass quotas, authentication or provider restrictions.
+> **Unofficial.** Not affiliated with, endorsed by, or maintained by T3 Tools Inc., Mistral AI, Google
+> or Meta. Everything here runs through documented interfaces — the official CLI where one exists —
+> and does not bypass quotas, authentication or provider restrictions. Use at your own responsibility.
 
 <p align="center">
   <img src="assets/quota-cards-illustration.svg" alt="Quota cards for Codex, Claude, Mistral Vibe, Antigravity and Muse Code with synthetic data" width="860">
@@ -20,93 +17,44 @@
 <p align="center"><sub>Illustration of the patched Limits view with synthetic data and no provider
 logos. Antigravity is drawn with its four windows, as the app shows them.</sub></p>
 
+## What it gives you
+
+| Capability | Detail |
+|---|---|
+| **Mistral Vibe** | Your budget as a local HTTP usage source: two accounts, money in their own currency, pay-as-you-go, renewal |
+| **Antigravity** | Four allowance windows (Gemini and Claude/GPT, 5 h and weekly) read from the official CLI |
+| **Muse Code** | Experimental: limits between sessions through `muse usage --json` |
+| **Quota bars** | The card, bar, pace marker and reset the native providers already use, applied to HTTP sources |
+| **Tokens and Cost** | Mistral Vibe sessions from the CLI's local store; a model without a rate stays `unpriced` |
+| **Installer** | One command: registers the sources, backs up the settings file, optional login item, clean uninstall |
+
+The bridges work on their own. The patches are optional.
+
 ## Quick start
-
-From the repository to a working source in four steps. Nothing is downloaded at install time, and
-nothing is installed outside your own settings file.
-
-**1. Get the code**
 
 ```bash
 git clone https://github.com/nodarela/agent-usage-bridges.git
 cd agent-usage-bridges
+
+python --version                      # 3.10 or newer; nothing to pip install
+python install.py --providers mistral,antigravity --start
 ```
 
-No git? Use **Code → Download ZIP**, unzip it, and run the commands below from that folder.
-
-**2. Check Python**
+`--start` launches both bridges right away, detached, with no console window. Add `--autostart` to
+have them start at login; drop it to keep the machine quiet and start them yourself:
 
 ```bash
-python --version
+python install.py --providers mistral,antigravity --start --autostart
 ```
 
-Python 3.10 or newer. Standard library only: there is nothing to `pip install`. On Windows the
-launcher is often `py`; use `py` wherever this page says `python`.
+Run `python install.py` with no flags and it shows the plan, asks once, and starts nothing. `--dry-run`
+prints the exact change without writing. Antigravity is never enabled implicitly: name it in
+`--providers`.
 
-**3. See it work before installing anything (optional)**
+No git? Use **Code → Download ZIP**, unzip, and run the same commands from that folder.
 
-```bash
-python bridges/mistral-quota/mistral_quota_bridge.py --demo
-```
-
-Open <http://127.0.0.1:8790/usage> and press `Ctrl+C` when you are done. Synthetic data, no key, no
-network request.
-
-**4. Install**
-
-```bash
-python install.py
-```
-
-It prints what it is about to add, asks for confirmation, copies `settings.json` to a timestamped
-backup, writes one `usageLimitSources` entry per bridge, and prints the backup path. Choose
-providers yourself with `--providers mistral` or `--providers mistral,antigravity`. Antigravity is
-never enabled implicitly.
-
-**5. Open the app**
-
-Usage → Limits. The new sources appear there. On stock `v0.1.13` each one is a row of numbers; the
-cards in the picture above need the patches listed below.
-
-**6. Check, undo, restore**
-
-```bash
-python install.py --status              # registered? answering?
-python install.py --uninstall           # remove the entries and the login items
-python install.py --restore BACKUP      # put a settings.json backup back
-```
-
-### Installer options
-
-| Flag | Effect |
-|---|---|
-| `--providers mistral,antigravity` | Which bridges to register; Antigravity is opt-in |
-| `--dry-run` | Print the exact change, write nothing |
-| `--start` | Start the bridges now, detached |
-| `--autostart` | Add a login item: a `pythonw` shortcut on Windows, a freedesktop entry on Linux |
-| `--settings PATH` | Use another `settings.json`, for a second installation or a test |
-| `--status` | Show what is registered and whether the bridge answers |
-| `--uninstall` | Remove the entries and the login items; the bridge's own state directory stays |
-| `--restore BACKUP` | Replace `settings.json` with a backup, keeping the current file first |
-
-macOS has no login item support on purpose. Running a bridge yourself, with or without a login item,
-is the same source; the difference is only who starts it.
-
-## What is here
-
-| Piece | What it does | Needs |
-|---|---|---|
-| [Mistral quota bridge](bridges/mistral-quota/) | Serves your Mistral budget as a local HTTP usage source | Python 3.10+ and your own API key |
-| [Antigravity quota bridge](bridges/antigravity-quota/) | Serves the four Antigravity allowances the official CLI reports | Python 3.10+, Antigravity installed |
-| [Installer](install.py) | Registers either or both sources in the app, with backup and uninstall | Python 3.10+ |
-| [Patch 0001: quota cards](patches/) | HTTP usage sources get the same cards as native providers, with money and pay-as-you-go | T3 Code source, `v0.1.13` |
-| [Patch 0002: Vibe token usage](patches/) | Reads Mistral Vibe's local session store into the Tokens and Cost views | Patch 0001 |
-| [Patch 0003: Muse limits](patches/) | Experimental: shows Muse Code limits between sessions via `muse usage --json` | T3 Code source, `v0.1.13` |
-
-> **Antigravity** uses the official CLI (`agy -p "/usage" --output-format json`). Third-party
-> automation may be subject to provider restrictions. Use at your own responsibility.
-
-The bridges work on their own. The patches are optional.
+Then open the app: **Usage → Limits**. `python install.py --status` tells you whether each bridge is
+answering; `python install.py --uninstall` removes the entries and the login items.
 
 ## What needs a patch
 
@@ -119,46 +67,32 @@ The bridges work on their own. The patches are optional.
 | Mistral Vibe tokens and cost | — | patch 0002 |
 | Muse Code limits between sessions | — | patch 0003, experimental |
 
-## Principles
+## Technical limits
 
-- **Unknown is not zero.** A missing percentage, amount or currency is shown as missing.
-- **No inference.** Nothing here sends a prompt or starts a model turn; the Antigravity bridge
-  refuses to publish an answer that contains one.
-- **Local first.** Credentials stay on your machine; both bridges listen on loopback only.
-- **Estimates are labelled.** Derived money says `derived from %`; subscription budgets are never
-  mixed with API-price estimates.
-- **Documented interfaces.** The Mistral bridge calls a published billing endpoint; the Antigravity
-  bridge runs the vendor's own command. Nothing scrapes an undocumented API.
-
-## Verification status
-
-| Piece | Checked | Not checked |
-|---|---|---|
-| Mistral bridge | 34 offline tests; demo mode on Windows 11; both payload formats decode with the unmodified `v0.1.13` contract | This public version against the live API; Linux and macOS |
-| Antigravity bridge | 47 offline tests, none invoking the CLI; `--self-test` and `--probe` run; four windows confirmed against the real command before publication | A live allowance on another machine; Linux and macOS |
-| Installer | 20 tests over a temporary settings file; install, status, uninstall and restore round-trip on Windows 11 | macOS login items (unsupported on purpose) |
-| Patches | Apply cleanly to `v0.1.13`; targeted tests, upstream format and lint hooks, monorepo type check | Browser tests; regenerating translation catalogs |
-| Muse limits | Synthetic allowances | A live allowance; the feature is experimental |
-
-## Examples
-
-All data in this repository is synthetic.
-
-| File | Use |
-|---|---|
-| `bridges/mistral-quota/examples/` | A budget response and both payloads the bridge produces from it |
-| `bridges/antigravity-quota/examples/` | The CLI answer and the payload the bridge produces from it |
-| `examples/make-vibe-store.mjs` | Writes a fake Vibe session store to try patch 0002 |
-| `examples/muse-usage.synthetic.json` | Shape of `muse usage --json` read by patch 0003 |
-| `examples/t3-settings.example.json` | A usage source entry |
+- **Muse is experimental.** `muse usage --json` answers `server_sent_no_usage` before the first use
+  of a new window, so the view has been exercised on synthetic allowances only.
+- **The Mistral billing endpoint is beta.** It is published under "(beta) Billing"; if it changes,
+  the bridge reports the failure and keeps the last valid reading, marked `stale`.
+- **Antigravity depends on its CLI.** If the format changes, the bridge shows fewer windows — never
+  an invented one — and drops a renewal time it cannot read.
+- **No inference.** The Antigravity bridge publishes an answer only when `num_turns` and every token
+  counter are zero; anything else is discarded, recorded, and blocks further runs until
+  `--clear-incident` is run by hand.
+- **Verified on Windows 11** against `v0.1.13`; the patches apply cleanly, alone and in sequence.
+  Linux and macOS are untested, and macOS has no login item on purpose.
 
 ## Tests
 
+101 offline tests, none invoking a real CLI: 34 for the Mistral bridge, 47 for the Antigravity
+bridge, 20 for the installer.
+
 ```bash
-python -m unittest discover -s tests -p "test_*.py"                       # installer
-python -m unittest discover -s bridges/antigravity-quota -p "test_*.py"   # Antigravity bridge
-python -m unittest discover -s bridges/mistral-quota -p "test_*.py"       # Mistral bridge
+python -m unittest discover -s tests -p "test_*.py"
+python -m unittest discover -s bridges/antigravity-quota -p "test_*.py"
+python -m unittest discover -s bridges/mistral-quota -p "test_*.py"
 ```
+
+All data in the examples is synthetic.
 
 ## License and credits
 

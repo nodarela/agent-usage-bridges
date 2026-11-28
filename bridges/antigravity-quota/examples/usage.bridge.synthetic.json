@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "accounts": [
+    {
+      "id": "antigravity-gemini",
+      "provider": "antigravity",
+      "label": "Gemini",
+      "providerInstanceId": "antigravity",
+      "windows": [
+        {
+          "id": "gemini-weekly",
+          "kind": "weekly",
+          "label": "Weekly",
+          "usedPercent": 58.0,
+          "resetsAt": "2027-02-12T00:46:51Z"
+        },
+        {
+          "id": "gemini-5h",
+          "kind": "session",
+          "label": "5 h",
+          "usedPercent": 10.0,
+          "resetsAt": "2026-11-27T23:03:38Z"
+        }
+      ]
+    },
+    {
+      "id": "antigravity-claude-and-gpt",
+      "provider": "antigravity",
+      "label": "Claude and GPT",
+      "providerInstanceId": "antigravity",
+      "windows": [
+        {
+          "id": "3p-weekly",
+          "kind": "weekly",
+          "label": "Weekly",
+          "usedPercent": 100.0
+        },
+        {
+          "id": "3p-5h",
+          "kind": "session",
+          "label": "5 h",
+          "usedPercent": 50.0,
+          "resetsAt": "2026-11-27T22:39:10Z"
+        }
+      ]
+    }
+  ]
+}

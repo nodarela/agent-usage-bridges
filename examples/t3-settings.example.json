@@ -6,6 +6,13 @@
       "url": "http://127.0.0.1:8790/usage",
       "managementKey": "",
       "enabled": true
+    },
+    "antigravity-quota": {
+      "kind": "http",
+      "label": "Antigravity",
+      "url": "http://127.0.0.1:8793/usage",
+      "managementKey": "",
+      "enabled": true
     }
   }
 }

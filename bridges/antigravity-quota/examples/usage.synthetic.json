@@ -1,0 +1,31 @@
+{
+  "num_turns": 0,
+  "usage": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "thinking_tokens": 0,
+    "cache_read_tokens": 0,
+    "total_tokens": 0
+  },
+  "command": {
+    "name": "usage",
+    "data": {
+      "groups": [
+        {
+          "name": "Gemini Models",
+          "buckets": [
+            { "id": "gemini-weekly", "name": "Weekly", "window": "weekly", "remaining_fraction": 0.42, "reset_time": "2027-02-12T00:46:51Z" },
+            { "id": "gemini-5h", "name": "Five hour", "window": "5h", "remaining_fraction": 0.9, "reset_time": "2026-11-27T23:03:38Z" }
+          ]
+        },
+        {
+          "name": "Claude and GPT models",
+          "buckets": [
+            { "id": "3p-weekly", "name": "Weekly", "window": "weekly", "remaining_fraction": 0.0 },
+            { "id": "3p-5h", "name": "Five hour", "window": "5h", "remaining_fraction": 0.5, "reset_time": "2026-11-27T22:39:10Z" }
+          ]
+        }
+      ]
+    }
+  }
+}

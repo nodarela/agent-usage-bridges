@@ -28,6 +28,18 @@ are trademarks of their owner. No Mistral logos are included.
 No Meta code is included. Patch 0003 runs the user's installed Muse Code CLI. "Muse Code" is a
 trademark of its owner.
 
+## Google and Antigravity
+
+No Google code is included. The Antigravity bridge runs the command of the user's own Antigravity
+installation, `agy -p "/usage" --output-format json`, and reads only its standard output. It does not
+call an internal Google endpoint, does not restore the reader that T3 Code retired in `v0.1.13`, and
+writes nothing to the provider's account. "Antigravity", "Gemini" and related names and logos are
+trademarks of Google and are not covered by the MIT License; none of their logos are included here.
+
+Nothing in this repository has been authorised, sponsored or endorsed by Google, and no such
+approval is implied. Automation around a vendor CLI can still conflict with the provider's terms:
+check the terms that apply to your account.
+
 ## Prior work consulted
 
 Studied while designing; no code was copied from them:

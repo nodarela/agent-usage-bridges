@@ -7,7 +7,7 @@
 <p align="center">Remaining quota, tokens and cost for Mistral Vibe, Antigravity and Muse Code, inside T3 Code.</p>
 
 > **Unofficial.** Not affiliated with, endorsed by, or maintained by T3 Tools Inc., Mistral AI, Google
-> or Meta. Everything here runs through documented interfaces — the official CLI where one exists —
+> or Meta. Everything here runs through documented interfaces (the official CLI where one exists)
 > and does not bypass quotas, authentication or provider restrictions. Use at your own responsibility.
 
 <p align="center">
@@ -62,10 +62,10 @@ answering; `python install.py --uninstall` removes the entries and the login ite
 |---|---|---|
 | Both bridges registered as usage sources | yes | nothing |
 | Antigravity accounts and windows, as rows | yes | nothing |
-| Quota cards with bar, pace and reset for HTTP sources | — | patch 0001 |
-| Money and pay-as-you-go fields on those cards | — | patch 0001, plus `--format structured` from the Mistral bridge |
-| Mistral Vibe tokens and cost | — | patch 0002 |
-| Muse Code limits between sessions | — | patch 0003, experimental |
+| Quota cards with bar, pace and reset for HTTP sources | no | patch 0001 |
+| Money and pay-as-you-go fields on those cards | no | patch 0001, plus `--format structured` from the Mistral bridge |
+| Mistral Vibe tokens and cost | no | patch 0002 |
+| Muse Code limits between sessions | no | patch 0003, experimental |
 
 ## Technical limits
 
@@ -73,8 +73,8 @@ answering; `python install.py --uninstall` removes the entries and the login ite
   of a new window, so the view has been exercised on synthetic allowances only.
 - **The Mistral billing endpoint is beta.** It is published under "(beta) Billing"; if it changes,
   the bridge reports the failure and keeps the last valid reading, marked `stale`.
-- **Antigravity depends on its CLI.** If the format changes, the bridge shows fewer windows — never
-  an invented one — and drops a renewal time it cannot read.
+- **Antigravity depends on its CLI.** If the format changes, the bridge shows fewer windows (never
+  an invented one) and drops a renewal time it cannot read.
 - **No inference.** The Antigravity bridge publishes an answer only when `num_turns` and every token
   counter are zero; anything else is discarded, recorded, and blocks further runs until
   `--clear-incident` is run by hand.

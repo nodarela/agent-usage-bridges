@@ -91,7 +91,7 @@ pay-as-you-go are emitted: the CLI reports fractions, not money.
 - One query per minute at most, and only when a client asks.
 - Backoff from 60 s up to 300 s; the last valid reading is kept and labelled `stale`.
 - If a run comes back with turns or tokens above zero, the answer is discarded, an incident marker
-  is written to the state directory, and the CLI is not invoked again — not even after a restart —
+  is written to the state directory, and the CLI is not invoked again (not even after a restart)
   until `--clear-incident`. That is the guard against the path-conversion accident that once spent
   a real turn.
 - `resetsAt` is omitted when the CLI reports the epoch, which it uses to mean "no renewal".
